@@ -589,6 +589,12 @@ void UGobbleGumComponent::ModifyWealthSharin(int32 Delta)
     WealthSharinCount = static_cast<uint8>(NewValue);
 }
 
+void UGobbleGumComponent::ModifyMoneyShield(int32 Delta)
+{
+    const int32 NewValue = FMath::Max(0, static_cast<int32>(MoneyShieldCount) + Delta);
+    MoneyShieldCount = static_cast<uint8>(NewValue);
+}
+
 void UGobbleGumComponent::OnRep_CurrentActiveGum()
 {
     OnCurrentGumChanged.Broadcast(CurrentActiveGum);

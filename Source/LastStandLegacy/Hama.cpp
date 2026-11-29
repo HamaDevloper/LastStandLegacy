@@ -2607,6 +2607,44 @@ float AHama::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent, ACo
 
     float AppliedDamage = Super::TakeDamage(DamageAmount, DamageEvent, EventInstigator, DamageCauser);
 
+    if (AppliedDamage > 0.f && !IsDowned())
+    {
+        if (UGobbleGumComponent* GumComp = GetGobbleGumComponent())
+        {
+            if (GumComp->IsMoneyShieldActive())
+            {
+                if (AHamaPlayerState* PS = GetPlayerState<AHamaPlayerState>())
+                {
+                    const float PointsPerDamage = 15.0f;
+                    const int32 MinCostPerHit = 150;
+                    const int32 MaxCostPerHit = 500;
+                    const int32 CurrentMoney = PS->GetPoints();
+
+                    if (CurrentMoney > 0)
+                    {
+                        const int32 RequiredMoney = FMath::Clamp(
+                            FMath::CeilToInt(AppliedDamage * PointsPerDamage),
+                            MinCostPerHit,
+                            MaxCostPerHit
+                        );
+
+                        if (CurrentMoney >= RequiredMoney)
+                        {
+                            PS->RemovePoints(RequiredMoney);
+                            AppliedDamage = 0.f;
+                        }
+                        else
+                        {
+                            const float AbsorbedDamage = static_cast<float>(CurrentMoney) / PointsPerDamage;
+                            PS->RemovePoints(CurrentMoney);
+                            AppliedDamage = FMath::Max(0.f, AppliedDamage - AbsorbedDamage);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (HealthComponent && AppliedDamage > 0.f)
     {
         HealthComponent->ApplyDamage(AppliedDamage, DamageCauser);

@@ -103,7 +103,6 @@ public:
 
     void ModifyPreservePerksCount(int32 Delta);
 
-    // لە بەشی public:
     UFUNCTION(BlueprintAuthorityOnly, Category = "GobbleGum")
     void Server_StartEatingGum(UGobbleGumData* GumToEat);
 
@@ -113,7 +112,6 @@ public:
     UFUNCTION(BlueprintPure, Category = "GobbleGum")
     bool IsEatingGum() const { return bIsEatingGum; }
 
-    // لە بەشی protected:
     void Server_FinishEatingGum();
 
     UFUNCTION()
@@ -122,14 +120,12 @@ public:
     UPROPERTY(ReplicatedUsing = OnRep_IsEatingGum, BlueprintReadOnly, Category = "GobbleGum|State")
     bool bIsEatingGum = false;
 
-    // ئەنیمەیشنی خواردنی گۆبڵگەم (ئەگەر بەتاڵیش بێت، سیستەمەکە بەپێی EatDuration هەر کار دەکات)
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "GobbleGum|Animation")
     TObjectPtr<UAnimMontage> EatGumMontage = nullptr;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "GobbleGum|Animation")
     TObjectPtr<USoundBase> EatGumSound = nullptr;
 
-    // ماوەی خواردنی گەمەکە بە چرکە (دەبێت لەگەڵ درێژیی ئەنیمەیشنەکەدا بگونجێت)
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "GobbleGum|Animation", meta = (ClampMin = "0.1"))
     float EatDuration = 1.2f;
 
@@ -171,6 +167,9 @@ public:
     void ModifyWealthSharin(int32 Delta);
     bool IsWealthSharinActive() const { return WealthSharinCount > 0; }
 
+    void ModifyMoneyShield(int32 Delta);
+    bool IsMoneyShieldActive() const { return MoneyShieldCount > 0; }
+
 private:
     TWeakObjectPtr<UGobbleGumAction_HappyHour> ActiveHappyHourAction;
     TWeakObjectPtr<UGobbleGumAction_BloodTax> ActiveBloodTaxAction;
@@ -179,6 +178,7 @@ private:
     uint8 AutoUpgradeBoxWeaponCount = 0;
     uint8 MeleeInstaKillCount = 0;
     uint8 WealthSharinCount = 0;
+    uint8 MoneyShieldCount = 0;
    
     float PointsMultiplier = 1.0f;
     

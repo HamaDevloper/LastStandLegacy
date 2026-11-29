@@ -23,7 +23,7 @@ void ABonusPoints::ActivatePowerUp(AHama* Player)
                 {
                     if (AHamaPlayerState* HamaPS = Hama->GetPlayerState<AHamaPlayerState>())
                     {
-                        HamaPS->AddPoints(AddPoints);
+                        HamaPS->AddPoints(AddPoints, true, false);
                     }
                 }
             }

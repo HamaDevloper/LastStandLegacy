@@ -82,7 +82,6 @@ public:
 
     float GetExactPing() const { return GetPingInMilliseconds(); }
 
-
 public:
     void SetLegacyKeeperArmed(bool bArmed);
     bool IsLegacyKeeperArmed() const { return bIsLegacyKeeperArmed; }
