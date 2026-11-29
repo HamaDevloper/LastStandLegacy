@@ -70,27 +70,40 @@ void AHamaPlayerState::SetPoints(int32 NewPoints)
     }
 }
 
-void AHamaPlayerState::AddPoints(int32 Amount, bool bAffectedByMultiplier)
+void AHamaPlayerState::AddPoints(int32 Amount, bool bAffectedByMultiplier, bool bCanSharePoints)
 {
-    if (HasAuthority() && Amount > 0)
-    {
-        int32 FinalAmount = Amount;
+    if (!HasAuthority() || Amount <= 0) return;
 
-        if (bAffectedByMultiplier)
+    int32 FinalAmount = Amount;
+    const UGobbleGumComponent* GumComp = nullptr;
+
+    if (const AHama* PlayerChar = GetPawn<AHama>())
+    {
+        GumComp = PlayerChar->GetGobbleGumComponent();
+        if (bAffectedByMultiplier && GumComp)
         {
-            if (const AHama* PlayerChar = GetPawn<AHama>())
+            FinalAmount = FMath::RoundToInt(static_cast<float>(Amount) * GumComp->GetPointsMultiplier());
+        }
+    }
+
+    Points = FMath::Clamp(Points + FinalAmount, 0, MaxPointToEarn);
+    MARK_PROPERTY_DIRTY_FROM_NAME(AHamaPlayerState, Points, this);
+    OnRep_Points();
+
+    if (bCanSharePoints && GumComp && GumComp->IsWealthSharinActive())
+    {
+        if (const AGameStateBase* GS = GetWorld() ? GetWorld()->GetGameState() : nullptr)
+        {
+            for (APlayerState* PS : GS->PlayerArray)
             {
-                if (const UGobbleGumComponent* GumComp = PlayerChar->GetGobbleGumComponent())
+                if (AHamaPlayerState* OtherPS = Cast<AHamaPlayerState>(PS))
                 {
-                    FinalAmount = FMath::RoundToInt(static_cast<float>(Amount) * GumComp->GetPointsMultiplier());
+                    if (OtherPS == this) continue;
+
+                    OtherPS->AddPoints(FinalAmount, false, false);
                 }
             }
         }
-
-        Points = FMath::Clamp(Points + FinalAmount, 0, MaxPointToEarn);
-        MARK_PROPERTY_DIRTY_FROM_NAME(AHamaPlayerState, Points, this);
-
-        OnRep_Points();
     }
 }
 

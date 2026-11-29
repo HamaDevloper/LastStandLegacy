@@ -63,23 +63,17 @@ protected:
 
 public:
     void SetPoints(int32 Amount);
-
-    void AddPoints(int32 Amount, bool bAffectedByMultiplier = true);
-
+    void AddPoints(int32 Amount, bool bAffectedByMultiplier = true, bool bCanSharePoints = true);
     void RemovePoints(int32 Amount);
-
     int32 GetPoints() const { return Points; }
 
     void AddKills(int32 Amount);
-
     int32 GetKills() const { return Kills; }
 
     void AddDowns(int32 Amount);
-
     int32 GetDowns() const { return Downes; }
 
     void AddRevives(int32 Amount);
-
     int32 GetRevievs() const { return Revives; }
 
     void SetAssignedRole(EHamaAbilityType NewRole);

@@ -215,7 +215,7 @@ public:
     void ProcessShotLogic(const FVector& TraceStart, const FVector& ShootDir);
 
     UFUNCTION(Client, Reliable)
-    void Client_ForceSyncAmmo(int32 ServerAmmo);
+    void Client_ForceSyncAmmo(int32 CurrentAmmoSync, int32 ReserveAmmoSync);
 
     UFUNCTION()
     void OnRep_BurstCounter();
@@ -320,4 +320,5 @@ protected:
 
     UGobbleGumComponent* GetCachedGobbleComponents() const ;
 
+    bool CanFireFromReserve();
 };

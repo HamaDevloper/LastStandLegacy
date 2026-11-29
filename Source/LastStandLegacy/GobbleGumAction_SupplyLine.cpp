@@ -10,11 +10,12 @@ UGobbleGumAction_SupplyLine::UGobbleGumAction_SupplyLine()
 void UGobbleGumAction_SupplyLine::ActivateAction_Implementation(ACharacter* CharacterOwner)
 {
     if (!CharacterOwner || !CharacterOwner->HasAuthority()) return;
-    Super::ActivateAction_Implementation(CharacterOwner);
 
     UWorld* World = GetWorld();
     AHama* HamaChar = Cast<AHama>(CharacterOwner);
     if (!World || !HamaChar) return;
+
+    Super::ActivateAction_Implementation(CharacterOwner);
 
     // پاککردنەوەی تایمەرە کۆنەکان بۆ ڕێگریکردن لە Overlap
     World->GetTimerManager().ClearTimer(AmmoRegenTimerHandle);

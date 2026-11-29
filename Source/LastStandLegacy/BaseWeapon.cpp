@@ -290,6 +290,12 @@ bool ABaseWeapon::IsInfiniteAmmoActive() const
     return false;
 }
 
+bool ABaseWeapon::CanFireFromReserve()
+{
+    UGobbleGumComponent* Gum = GetCachedGobbleComponents();
+    return Gum && Gum->IsStockOptionActive() && ReserveAmmo > 0;
+}
+
 void ABaseWeapon::HandleFireLocal()
 {
     if (!OwnerCharacter || !OwnerCharacter->IsLocallyControlled()) return;
@@ -315,7 +321,23 @@ void ABaseWeapon::HandleFireLocal()
 
     if (!IsInfiniteAmmoActive())
     {
-        CurrentAmmo = FMath::Max(0, CurrentAmmo - 1);
+
+        bool bStockOptionActive = false;
+
+        if (UGobbleGumComponent* Gum = GetCachedGobbleComponents())
+        {
+            bStockOptionActive = Gum->IsStockOptionActive();
+        }
+
+        if (bStockOptionActive && ReserveAmmo > 0)
+        {
+            ReserveAmmo = FMath::Max(0, ReserveAmmo - 1);
+        }
+        else
+        {
+            CurrentAmmo = FMath::Max(0, CurrentAmmo - 1);
+        }
+
         OnAmmoChanged.ExecuteIfBound(CurrentAmmo, ReserveAmmo);
     }
 
@@ -393,12 +415,13 @@ void ABaseWeapon::Server_ProcessShot_Implementation(FVector_NetQuantize CameraLo
     const float CurrentTime = GetWorld()->GetTimeSeconds();
     const int32 MaxAllowedShots = OwnerCharacter->HasDoubleTap() ? 2 : 1;
 
-    const bool bFireRateViolation = CurrentTime < (ServerNextAllowedFireTime - 0.2f);
-    const bool bTooManyShots = ShotDirections.Num() > MaxAllowedShots;
+    const float Tolerance = FMath::Min(0.2f, GetEffectiveFireRate() * 0.25f);
+    const bool bFireRateViolation = CurrentTime < (ServerNextAllowedFireTime - Tolerance);
+    const bool bInvalidShots = ShotDirections.Num() == 0 || ShotDirections.Num() > MaxAllowedShots;
 
-    if (bFireRateViolation || bTooManyShots)
+    if (bFireRateViolation || bInvalidShots)
     {
-        Client_ForceSyncAmmo(CurrentAmmo);
+        Client_ForceSyncAmmo(CurrentAmmo, ReserveAmmo);
         return;
     }
 
@@ -406,13 +429,20 @@ void ABaseWeapon::Server_ProcessShot_Implementation(FVector_NetQuantize CameraLo
     {
         if (!IsInfiniteAmmoActive())
         {
-            if (CurrentAmmo <= 0) return;
-
-            CurrentAmmo = FMath::Max(0, CurrentAmmo - 1);
-            MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, CurrentAmmo, this);
-
-            BurstCounter = (BurstCounter > 255) ? 1 : (BurstCounter + 1);
+            if (CanFireFromReserve())
+            {
+                ReserveAmmo = FMath::Max(0, ReserveAmmo - 1);
+                MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, ReserveAmmo, this);
+            }
+            else
+            {
+                CurrentAmmo = FMath::Max(0, CurrentAmmo - 1);
+                MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, CurrentAmmo, this);
+            }
         }
+
+        BurstCounter = (BurstCounter >= 255) ? 1 : (BurstCounter + 1);
+        MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, BurstCounter, this);
     }
 
     ServerNextAllowedFireTime = CurrentTime + GetEffectiveFireRate();
@@ -482,9 +512,10 @@ void ABaseWeapon::ProcessShotLogic(const FVector& TraceStart, const FVector& Sho
     }
 }
 
-void ABaseWeapon::Client_ForceSyncAmmo_Implementation(int32 ServerAmmo)
+void ABaseWeapon::Client_ForceSyncAmmo_Implementation(int32 CurrentAmmoSync, int32 ReserveAmmoSync)
 {
-    CurrentAmmo = ServerAmmo;
+    CurrentAmmo = CurrentAmmoSync;
+    ReserveAmmo = ReserveAmmoSync;
     OnAmmoChanged.ExecuteIfBound(CurrentAmmo, ReserveAmmo);
 }
 

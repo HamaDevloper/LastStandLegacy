@@ -165,6 +165,12 @@ public:
     void ModifyDeadEyeCount(int32 Delta);
     bool ShouldActiveDeadEye() const { return DeadEyeCount > 0; }
 
+    void ModifyStockOption(int32 Delta);
+    bool IsStockOptionActive() const { return StockOptionCount > 0; }
+
+    void ModifyWealthSharin(int32 Delta);
+    bool IsWealthSharinActive() const { return WealthSharinCount > 0; }
+
 private:
     TWeakObjectPtr<UGobbleGumAction_HappyHour> ActiveHappyHourAction;
     TWeakObjectPtr<UGobbleGumAction_BloodTax> ActiveBloodTaxAction;
@@ -172,11 +178,16 @@ private:
     uint8 AutoUpgradeWallBuyCount = 0;
     uint8 AutoUpgradeBoxWeaponCount = 0;
     uint8 MeleeInstaKillCount = 0;
+    uint8 WealthSharinCount = 0;
+   
     float PointsMultiplier = 1.0f;
     
 public:
     UPROPERTY(Replicated)
     uint8 DeadEyeCount = 0;
+
+    UPROPERTY(Replicated)
+    uint8 StockOptionCount = 0;
 
     bool HasDeadEye() const { return DeadEyeCount > 0; }
    

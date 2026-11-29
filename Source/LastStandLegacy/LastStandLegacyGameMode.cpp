@@ -592,7 +592,7 @@ void ALastStandLegacyGameMode::ActivateNuke()
         {
             if (AHamaPlayerState* PS = PC->GetPlayerState<AHamaPlayerState>())
             {
-                PS->AddPoints(Reward);
+                PS->AddPoints(Reward, false, false);
             }
         }
     }

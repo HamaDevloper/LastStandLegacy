@@ -10,14 +10,15 @@ UGobbleGumAction_DeadEyePrecision::UGobbleGumAction_DeadEyePrecision()
 void UGobbleGumAction_DeadEyePrecision::ActivateAction_Implementation(ACharacter* CharacterOwner)
 {
     if (!CharacterOwner || !CharacterOwner->HasAuthority()) return;
-    Super::ActivateAction_Implementation(CharacterOwner);
 
     UWorld* World = GetWorld();
     UGobbleGumComponent* GumComp = CharacterOwner->FindComponentByClass<UGobbleGumComponent>();
 
     if (!World || !GumComp) return;
 
-    CachedGumComp = GumComp;
+    const bool bWasActive = bIsActive;
+    Super::ActivateAction_Implementation(CharacterOwner);
+    if (!bWasActive) GumComp->ModifyDeadEyeCount(1);
 
     GumComp->ModifyDeadEyeCount(1);
 

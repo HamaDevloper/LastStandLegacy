@@ -88,6 +88,7 @@ void UGobbleGumComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& 
     PushParams.Condition = COND_OwnerOnly;
     DOREPLIFETIME_WITH_PARAMS_FAST(UGobbleGumComponent, bIsOverclockedCircuitActive, PushParams);
     DOREPLIFETIME_WITH_PARAMS_FAST(UGobbleGumComponent, DeadEyeCount, PushParams);
+    DOREPLIFETIME_WITH_PARAMS_FAST(UGobbleGumComponent, StockOptionCount, PushParams);
 }
 
 void UGobbleGumComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -573,6 +574,19 @@ void UGobbleGumComponent::ModifyDeadEyeCount(int32 Delta)
 {
     const int32 NewValue = FMath::Max(0, static_cast<int32>(DeadEyeCount) + Delta);
     DeadEyeCount = static_cast<uint8>(NewValue);
+}
+
+void UGobbleGumComponent::ModifyStockOption(int32 Delta)
+{
+    const int32 NewValue = FMath::Max(0, static_cast<int32>(StockOptionCount) + Delta);
+    StockOptionCount = static_cast<uint8>(NewValue);
+    MARK_PROPERTY_DIRTY_FROM_NAME(UGobbleGumComponent, StockOptionCount, this);
+}
+
+void UGobbleGumComponent::ModifyWealthSharin(int32 Delta)
+{
+    const int32 NewValue = FMath::Max(0, static_cast<int32>(WealthSharinCount) + Delta);
+    WealthSharinCount = static_cast<uint8>(NewValue);
 }
 
 void UGobbleGumComponent::OnRep_CurrentActiveGum()
