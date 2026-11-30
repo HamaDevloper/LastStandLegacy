@@ -751,4 +751,9 @@ public:
     TArray<TSubclassOf<ABaseWeapon>> GetWeaponsForLegacyKeeper() const;
     bool TryRestoreLegacyKeeperWeapons();
     
+protected:
+    UPROPERTY(EditDefaultsOnly, Category = "Perks|EagleEye")
+    UMaterialInterface* ZombieOutlineMaterial;
+
+    void SetEagleEyeOutlineEnabled(bool bEnabled);
 };

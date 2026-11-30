@@ -2286,6 +2286,7 @@ void AHama::AddPerkByID(FName PerkID)
 
         if (IsLocallyControlled())
         {
+            SetEagleEyeOutlineEnabled(OwnedPerks.Contains(FName(TEXT("EagleEye"))));
             OnPerksChangedEvent.ExecuteIfBound(OwnedPerks);
         }
     }
@@ -2393,6 +2394,7 @@ void AHama::OnPlayerDowned()
 
     if (IsLocallyControlled())
     {
+        SetEagleEyeOutlineEnabled(OwnedPerks.Contains(FName(TEXT("EagleEye"))));
         OnPerksChangedEvent.ExecuteIfBound(OwnedPerks);
     }
 
@@ -2448,6 +2450,11 @@ void AHama::HandleDeath()
 
     OwnedPerks.Empty();
     MARK_PROPERTY_DIRTY_FROM_NAME(AHama, OwnedPerks, this);
+
+    if (IsLocallyControlled())
+    {
+        SetEagleEyeOutlineEnabled(false);
+    }
 
     if (PerkBottleMesh)
     {
@@ -2558,6 +2565,7 @@ void AHama::OnRep_OwnedPerks()
 {
     if (IsLocallyControlled())
     {
+        SetEagleEyeOutlineEnabled(OwnedPerks.Contains(FName(TEXT("EagleEye"))));
         OnPerksChangedEvent.ExecuteIfBound(OwnedPerks);
     }
 }
@@ -2594,6 +2602,7 @@ bool AHama::GrantPerkDirect(FName PerkID)
 
     if (IsLocallyControlled())
     {
+        SetEagleEyeOutlineEnabled(OwnedPerks.Contains(FName(TEXT("EagleEye"))));
         OnPerksChangedEvent.ExecuteIfBound(OwnedPerks);
     }
 
@@ -3556,6 +3565,28 @@ void AHama::SetShoppingFreeActive(bool bActive)
 void AHama::OnRep_ShoppingFree()
 {
     // لە UI نرخی کڕینی سەر دەرگا و پێرکەکان دەگۆڕێت بۆ FREE یان $0
+}
+
+void AHama::SetEagleEyeOutlineEnabled(bool bEnabled)
+{
+    if (!IsLocallyControlled() || !ZombieOutlineMaterial) return;
+
+    auto ApplyToCamera = [this, bEnabled](UCameraComponent* Cam)
+        {
+            if (!Cam) return;
+
+            if (bEnabled)
+            {
+                Cam->PostProcessSettings.AddBlendable(ZombieOutlineMaterial, 1.0f);
+            }
+            else
+            {
+                Cam->PostProcessSettings.RemoveBlendable(ZombieOutlineMaterial);
+            }
+        };
+
+    ApplyToCamera(FPCamera);
+    ApplyToCamera(TPCamera);
 }
 
 #undef LOCTEXT_NAMESPACE
