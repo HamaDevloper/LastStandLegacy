@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "CommonUserWidget.h" 
 #include "LastStandLegacyTypes.h"
+#include "TaskComponent.h"
 #include "HamaMainWidget.generated.h"
 
 class UCommonTextBlock;
@@ -93,6 +94,18 @@ protected:
     UPROPERTY(Transient, meta = (BindWidgetAnimOptional))
     TObjectPtr<UWidgetAnimation> PowerUpAnim;
 
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UWidget> TaskContainer;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UCommonTextBlock> TaskDescriptionText;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UCommonTextBlock> TaskProgressText;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UCommonTextBlock> TaskTimerText;
+
     // --- Configuration Data ---
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "UI | PowerUps")
     TMap<EPowerUpType, TObjectPtr<UTexture2D>> PowerUpIcons;
@@ -165,6 +178,9 @@ public:
     UFUNCTION()
     void HandleThrowableCountUpdate(int32 NewMonkeyCount, int32 NewGrenadeCount);
 
+    UFUNCTION()
+    void HandleTaskUpdated(const FActiveTaskState& NewTaskState);
+
 private:
     void EnsureThrowablePoolSize(UHorizontalBox* Container, TArray<TObjectPtr<UImage>>& Pool, UTexture2D* IconTexture, int32 TargetSize);
 
@@ -200,4 +216,10 @@ private:
 
     UFUNCTION()
     void HandleReviveStateChanged(bool bIsBeingRevived, bool bIsRevivingOthers);
+
+    FTimerHandle TaskCountdownTimer;
+    FTimerHandle TaskHideTimer;
+
+    void UpdateTaskTimerDisplay();
+    void HideTaskBox();
 };

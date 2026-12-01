@@ -129,5 +129,5 @@ void APowerUp_RandomPerk::GrantRandomUnownedPerkToPlayer(AHama* TargetPlayer) co
     if (CandidatePerkIDs.IsEmpty()) return;
 
     const int32 RandomIndex = FMath::RandRange(0, CandidatePerkIDs.Num() - 1);
-    TargetPlayer->GrantPerkDirect(CandidatePerkIDs[RandomIndex]);
+    TargetPlayer->AddPerkByID(CandidatePerkIDs[RandomIndex]);
 }

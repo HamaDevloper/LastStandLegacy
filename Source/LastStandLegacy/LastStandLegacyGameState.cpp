@@ -2,11 +2,14 @@
 #include "Hama.h"
 #include "Net/UnrealNetwork.h"
 #include "Net/Core/PushModel/PushModel.h"
+#include "TaskComponent.h"
 
 ALastStandLegacyGameState::ALastStandLegacyGameState()
 {
     SetNetUpdateFrequency(2.f);
     SetMinNetUpdateFrequency(1.f);
+
+    TaskComponent = CreateDefaultSubobject<UTaskComponent>(TEXT("TaskComponent"));
 }
 
 void ALastStandLegacyGameState::Multicast_AnnouncePowerUp_Implementation(EPowerUpType PowerUpType)

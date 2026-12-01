@@ -9,6 +9,8 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnRoundChanged, int32);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnPowerUpAnnounced, EPowerUpType);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnPowerStateChangedDelegate, bool);
 
+class UTaskComponent;
+
 UCLASS()
 class LASTSTANDLEGACY_API ALastStandLegacyGameState : public AGameState
 {
@@ -71,6 +73,12 @@ public:
 
     void RegisterTarget(APawn* NewTarget);
     void UnregisterTarget(APawn* TargetToRemove);
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+    TObjectPtr<UTaskComponent> TaskComponent;
+
+    UFUNCTION(BlueprintPure, Category = "Task System")
+    UTaskComponent* GetTaskComponent() const { return TaskComponent; }
 
 protected:
     void EndDoublePoints();

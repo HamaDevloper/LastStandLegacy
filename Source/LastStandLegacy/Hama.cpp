@@ -27,6 +27,7 @@
 #include "Engine/OverlapResult.h"
 #include "Kismet/GameplayStatics.h"
 #include "GobbleGumComponent.h"
+#include "TaskComponent.h"
 #include "DrawDebugHelpers.h"
 
 // -----------------------------------------------------------------------------
@@ -2277,18 +2278,15 @@ void AHama::GivePendingPerk()
 
 void AHama::AddPerkByID(FName PerkID)
 {
-    if (PerkID.IsNone() || !HasAuthority()) return;
+    if (PerkID.IsNone() || !HasAuthority() || OwnedPerks.Contains(PerkID)) return;
 
-    if (!OwnedPerks.Contains(PerkID))
+    OwnedPerks.Add(PerkID);
+    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, OwnedPerks, this);
+
+    if (IsLocallyControlled())
     {
-        OwnedPerks.Add(PerkID);
-        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, OwnedPerks, this);
-
-        if (IsLocallyControlled())
-        {
-            SetEagleEyeOutlineEnabled(OwnedPerks.Contains(FName(TEXT("EagleEye"))));
-            OnPerksChangedEvent.ExecuteIfBound(OwnedPerks);
-        }
+        SetEagleEyeOutlineEnabled(OwnedPerks.Contains(FName(TEXT("EagleEye"))));
+        OnPerksChangedEvent.ExecuteIfBound(OwnedPerks);
     }
 
     if (PerkID == FName(TEXT("Juggernaut")))
@@ -2308,6 +2306,17 @@ void AHama::AddPerkByID(FName PerkID)
         if (!IsLocallyControlled())
         {
             Client_OnStaminUpAcquired(250.f);
+        }
+    }
+
+    if (UWorld* World = GetWorld())
+    {
+        if (ALastStandLegacyGameState* GS = World->GetGameState<ALastStandLegacyGameState>())
+        {
+            if (UTaskComponent* TaskComp = GS->GetTaskComponent())
+            {
+                TaskComp->NotifyPerkBought();
+            }
         }
     }
 }
@@ -2568,46 +2577,6 @@ void AHama::OnRep_OwnedPerks()
         SetEagleEyeOutlineEnabled(OwnedPerks.Contains(FName(TEXT("EagleEye"))));
         OnPerksChangedEvent.ExecuteIfBound(OwnedPerks);
     }
-}
-
-bool AHama::GrantPerkDirect(FName PerkID)
-{
-    if (!HasAuthority() || PerkID.IsNone() || OwnedPerks.Contains(PerkID))
-    {
-        return false;
-    }
-
-    OwnedPerks.Add(PerkID);
-    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, OwnedPerks, this);
-
-    if (PerkID == FName(TEXT("Juggernaut")))
-    {
-        if (HealthComponent)
-        {
-            HealthComponent->UpgradeHealth(150.f);
-        }
-    }
-    else if (PerkID == FName(TEXT("StaminaUp")))
-    {
-        if (HamaComponent)
-        {
-            HamaComponent->UpgradeMaxStamina(250.f);
-        }
-
-        if (!IsLocallyControlled())
-        {
-            Client_OnStaminUpAcquired(250.f);
-        }
-    }
-
-    if (IsLocallyControlled())
-    {
-        SetEagleEyeOutlineEnabled(OwnedPerks.Contains(FName(TEXT("EagleEye"))));
-        OnPerksChangedEvent.ExecuteIfBound(OwnedPerks);
-    }
-
-    ForceNetUpdate();
-    return true;
 }
 
 float AHama::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser)

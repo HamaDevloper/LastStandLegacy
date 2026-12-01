@@ -34,6 +34,11 @@ void UHamaMainWidget::NativeConstruct()
         PowerUpAnimDelegate.BindDynamic(this, &UHamaMainWidget::OnPowerUpAnimFinished);
     }
 
+    if (TaskContainer)
+    {
+        TaskContainer->SetVisibility(ESlateVisibility::Collapsed);
+    }
+
     if (ReviveProgressBar)
     {
         CachedReviveMID = ReviveProgressBar->GetDynamicMaterial();
@@ -175,6 +180,11 @@ void UHamaMainWidget::BindGameState(ALastStandLegacyGameState* InGameState)
     {
         CachedGameState->OnRoundChangedDelegate.RemoveAll(this);
         CachedGameState->OnPowerUpAnnouncedDelegate.RemoveAll(this);
+
+        if (UTaskComponent* OldTaskComp = CachedGameState->GetTaskComponent())
+        {
+            OldTaskComp->OnTaskUpdated.RemoveDynamic(this, &UHamaMainWidget::HandleTaskUpdated);
+        }
     }
 
     CachedGameState = InGameState;
@@ -183,6 +193,12 @@ void UHamaMainWidget::BindGameState(ALastStandLegacyGameState* InGameState)
 
     CachedGameState->OnRoundChangedDelegate.AddUObject(this, &UHamaMainWidget::HandleRoundUpdate);
     CachedGameState->OnPowerUpAnnouncedDelegate.AddUObject(this, &UHamaMainWidget::ShowPowerMessage);
+
+    if (UTaskComponent* TaskComp = CachedGameState->GetTaskComponent())
+    {
+        TaskComp->OnTaskUpdated.AddDynamic(this, &UHamaMainWidget::HandleTaskUpdated);
+        HandleTaskUpdated(TaskComp->GetActiveTask());
+    }
 
     HandleRoundUpdate(CachedGameState->GetCurrentRound());
 }
@@ -638,6 +654,108 @@ void UHamaMainWidget::ResetReviveUI()
     }
 }
 
+void UHamaMainWidget::HandleTaskUpdated(const FActiveTaskState& NewTaskState)
+{
+    if (!TaskContainer) return;
+
+    UWorld* World = GetWorld();
+    if (World)
+    {
+        World->GetTimerManager().ClearTimer(TaskHideTimer);
+    }
+
+    switch (NewTaskState.State)
+    {
+    case ETaskState::Idle:
+        if (World) World->GetTimerManager().ClearTimer(TaskCountdownTimer);
+        TaskContainer->SetVisibility(ESlateVisibility::Collapsed);
+        break;
+
+    case ETaskState::Active:
+    {
+        TaskContainer->SetVisibility(ESlateVisibility::HitTestInvisible);
+
+        UTaskComponent* TaskComp = CachedGameState.IsValid() ? CachedGameState->GetTaskComponent() : nullptr;
+        FTaskDefinition Def;
+        const bool bHasDef = TaskComp && TaskComp->GetTaskDefinitionByIndex(NewTaskState.TaskIndex, Def);
+
+        if (TaskDescriptionText && bHasDef)
+        {
+            TaskDescriptionText->SetText(Def.TaskDescription);
+        }
+
+        if (TaskProgressText)
+        {
+            static const FText ProgressFormat = LOCTEXT("TaskProgressFormat", "{0} / {1}");
+            TaskProgressText->SetText(FText::Format(
+                ProgressFormat,
+                FText::AsNumber(NewTaskState.CurrentProgress, &NoGroupingOptions),
+                FText::AsNumber(NewTaskState.ScaledTargetAmount, &NoGroupingOptions)
+            ));
+        }
+
+        if (bHasDef && Def.TimeLimitSeconds > 0.0f && World)
+        {
+            if (TaskTimerText) TaskTimerText->SetVisibility(ESlateVisibility::HitTestInvisible);
+            UpdateTaskTimerDisplay();
+
+            if (!World->GetTimerManager().IsTimerActive(TaskCountdownTimer))
+            {
+                World->GetTimerManager().SetTimer(TaskCountdownTimer, this, &UHamaMainWidget::UpdateTaskTimerDisplay, 0.25f, true);
+            }
+        }
+        else
+        {
+            if (World) World->GetTimerManager().ClearTimer(TaskCountdownTimer);
+            if (TaskTimerText) TaskTimerText->SetVisibility(ESlateVisibility::Collapsed);
+        }
+        break;
+    }
+
+    case ETaskState::Completed:
+        if (World) World->GetTimerManager().ClearTimer(TaskCountdownTimer);
+        if (TaskTimerText) TaskTimerText->SetVisibility(ESlateVisibility::Collapsed);
+        if (TaskProgressText) TaskProgressText->SetText(FText::GetEmpty());
+        if (TaskDescriptionText) TaskDescriptionText->SetText(LOCTEXT("TaskCompletedMsg", "TASK COMPLETED!"));
+
+        TaskContainer->SetVisibility(ESlateVisibility::HitTestInvisible);
+        if (World) World->GetTimerManager().SetTimer(TaskHideTimer, this, &UHamaMainWidget::HideTaskBox, 3.0f, false);
+        break;
+
+    case ETaskState::Failed:
+        if (World) World->GetTimerManager().ClearTimer(TaskCountdownTimer);
+        if (TaskTimerText) TaskTimerText->SetVisibility(ESlateVisibility::Collapsed);
+        if (TaskProgressText) TaskProgressText->SetText(FText::GetEmpty());
+        if (TaskDescriptionText) TaskDescriptionText->SetText(LOCTEXT("TaskFailedMsg", "TASK FAILED!"));
+
+        TaskContainer->SetVisibility(ESlateVisibility::HitTestInvisible);
+        if (World) World->GetTimerManager().SetTimer(TaskHideTimer, this, &UHamaMainWidget::HideTaskBox, 3.0f, false);
+        break;
+    }
+}
+
+void UHamaMainWidget::UpdateTaskTimerDisplay()
+{
+    if (!TaskTimerText || !CachedGameState.IsValid()) return;
+
+    if (UTaskComponent* TaskComp = CachedGameState->GetTaskComponent())
+    {
+        const int32 TotalSeconds = FMath::CeilToInt(TaskComp->GetRemainingTime());
+        const int32 Minutes = TotalSeconds / 60;
+        const int32 Seconds = TotalSeconds % 60;
+
+        TaskTimerText->SetText(FText::FromString(FString::Printf(TEXT("%02d:%02d"), Minutes, Seconds)));
+    }
+}
+
+void UHamaMainWidget::HideTaskBox()
+{
+    if (TaskContainer)
+    {
+        TaskContainer->SetVisibility(ESlateVisibility::Collapsed);
+    }
+}
+
 void UHamaMainWidget::UnbindAllEvents()
 {
     ResetReviveUI();
@@ -677,6 +795,18 @@ void UHamaMainWidget::UnbindAllEvents()
         CachedGameState->OnRoundChangedDelegate.RemoveAll(this);
         CachedGameState->OnPowerUpAnnouncedDelegate.RemoveAll(this);
     }
+
+    if (UTaskComponent* TaskComp = CachedGameState->GetTaskComponent())
+    {
+        TaskComp->OnTaskUpdated.RemoveDynamic(this, &UHamaMainWidget::HandleTaskUpdated);
+    }
+
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().ClearTimer(TaskCountdownTimer);
+        World->GetTimerManager().ClearTimer(TaskHideTimer);
+    }
+
     CachedGameState.Reset();
 }
 
@@ -687,6 +817,8 @@ void UHamaMainWidget::NativeDestruct()
         World->GetTimerManager().ClearTimer(PingUpdateTimer);
         World->GetTimerManager().ClearTimer(PowerImageHideTimer);
         World->GetTimerManager().ClearTimer(UIUpdateTimerHandle);
+        World->GetTimerManager().ClearTimer(TaskCountdownTimer);
+        World->GetTimerManager().ClearTimer(TaskHideTimer);
     }
 
     UnbindAllEvents();
