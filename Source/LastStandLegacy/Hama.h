@@ -532,19 +532,19 @@ public:
         void Server_StartPerkDrink(ABasePerk * TargetPerk);
 
         bool HasPerkID(FName PerkIDToCheck) const { return OwnedPerks.Contains(PerkIDToCheck); }
-        bool GrantPerkDirect(FName PerkID);
         FName GetPendingPerkID() const { return PendingPerkID; }
 
         void HandleDeath();
         void OnPlayerDowned();
         void OnPlayerRevived();
 
-        bool HasFastHands() const { return OwnedPerks.Contains(FName("FastHands")); }
-        bool HasDoubleTap() const { return OwnedPerks.Contains(FName("DoubleTap")); }
-        bool HasMuleKick() const { return OwnedPerks.Contains(FName("MuleKick")); }
-        bool HasQuickRevive() const { return OwnedPerks.Contains(FName("QuickRevive")); }
-        bool HasVampireMeleePerk() const { return OwnedPerks.Contains(FName("VampireMeleePerk")); }
-        FORCEINLINE bool HasElectricCherry() const { return OwnedPerks.Contains(FName(TEXT("ElectricCherry"))); }
+        FORCEINLINE bool HasFastHands() const { static const FName Name(TEXT("FastHands"));        return OwnedPerks.Contains(Name); }
+        FORCEINLINE bool HasDoubleTap() const { static const FName Name(TEXT("DoubleTap"));        return OwnedPerks.Contains(Name); }
+        FORCEINLINE bool HasMuleKick() const { static const FName Name(TEXT("MuleKick"));         return OwnedPerks.Contains(Name); }
+        FORCEINLINE bool HasQuickRevive() const { static const FName Name(TEXT("QuickRevive"));      return OwnedPerks.Contains(Name); }
+        FORCEINLINE bool HasVampireMeleePerk() const { static const FName Name(TEXT("VampireMeleePerk")); return OwnedPerks.Contains(Name); }
+        FORCEINLINE bool HasSteadyHand() const { static const FName Name(TEXT("SteadyHand"));       return OwnedPerks.Contains(Name); }
+        FORCEINLINE bool HasElectricCherry() const { static const FName Name(TEXT("ElectricCherry"));   return OwnedPerks.Contains(Name); }
 
 protected:
         FTimerHandle PerkDrinkTimerHandle;
@@ -713,21 +713,17 @@ public:
     void TriggerElectricCherry();
 
 protected:
-    // کاتی کۆتا لێدانی کارەبا بۆ کۆڵداون
     float LastElectricCherryTime = -100.0f;
 
-    // کۆڵداونی نێوان تەقینەوەکان (بە چرکە)
     UPROPERTY(EditDefaultsOnly, Category = "Perks|ElectricCherry")
     float ElectricCherryCooldown = 3.5f;
 
-    // افێکتی بینراو و دەنگ
     UPROPERTY(EditDefaultsOnly, Category = "Perks|ElectricCherry")
     TObjectPtr<class UNiagaraSystem> ElectricCherryFX;
 
     UPROPERTY(EditDefaultsOnly, Category = "Perks|ElectricCherry")
     TObjectPtr<USoundBase> ElectricCherrySound;
 
-    // ناردنی کاریگەرییە بینراوەکان بۆ هەموو کڵاینتەکان (Unreliable بۆ ئەوەی باندویس پڕ نەکات)
     UFUNCTION(NetMulticast, Unreliable)
     void Multicast_PlayElectricCherryFX(const FVector& ShockLocation, float Radius);
 
@@ -762,7 +758,6 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Aim|FPP")
     float ADSInterpSpeed = 12.0f;
 
-    // Shweni Camera la kati FPP ADS (yan dtwanit la Weapon-akawa weribgrit)
     UPROPERTY(EditDefaultsOnly, Category = "Aim|FPP")
     FVector DefaultFPPCamOffset = FVector(0.f, 0.f, 64.f);
 

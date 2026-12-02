@@ -230,7 +230,7 @@ float ABaseWeapon::CalculateBulletSpread()
         else if (MoveComp->IsFalling()) CurrentSpread *= CurrentWeaponData.AirSpreadMultiplier;
     }
 
-    //if (OwnerCharacter && OwnerCharacter->HasDeadshot()) CurrentSpread *= 0.65f;
+    if (OwnerCharacter && OwnerCharacter->HasSteadyHand()) CurrentSpread *= 0.5f;
 
     return CurrentSpread;
 }
@@ -548,9 +548,12 @@ void ABaseWeapon::ApplyRecoilAndCameraShake()
         }
     }
 
+    const bool bHasSteadyHand = OwnerCharacter->HasSteadyHand();
+
     if (CurrentWeaponData.FireCameraShake)
     {
-        OwnerController->ClientStartCameraShake(CurrentWeaponData.FireCameraShake);
+        const float ShakeScale = bHasSteadyHand ? 0.5f : 1.0f;
+        OwnerController->ClientStartCameraShake(CurrentWeaponData.FireCameraShake, ShakeScale);
     }
 
     if (!RecoilComponent)
@@ -561,6 +564,11 @@ void ABaseWeapon::ApplyRecoilAndCameraShake()
     if (RecoilComponent)
     {
         float Multiplier = (HamaComponent && HamaComponent->IsAiming()) ? CurrentWeaponData.AimRecoilMultiplier : 1.0f;
+
+        if (bHasSteadyHand)
+        {
+            Multiplier *= 0.5f;
+        }
 
         RecoilComponent->AddRecoil(
             CurrentWeaponData.RecoilPitchCurve,
