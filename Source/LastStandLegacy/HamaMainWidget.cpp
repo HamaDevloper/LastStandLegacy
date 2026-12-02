@@ -217,6 +217,39 @@ void UHamaMainWidget::HandlePointsUpdate(int32 NewPoints)
         const FText FormattedNumber = FText::AsNumber(NewPoints, &NoGroupingOptions);
         Points->SetText(FText::Format(PointsFormatPattern, FormattedNumber));
     }
+
+    if (!bPointsInitialized)
+    {
+        LastKnownPoints = NewPoints;
+        bPointsInitialized = true;
+        if (PointsDeltaText)
+        {
+            PointsDeltaText->SetVisibility(ESlateVisibility::Collapsed);
+        }
+        return;
+    }
+
+    const int32 Delta = NewPoints - LastKnownPoints;
+    LastKnownPoints = NewPoints;
+
+    if (Delta != 0 && PointsDeltaText)
+    {
+        const bool bIsGain = (Delta > 0);
+        const int32 AbsDelta = FMath::Abs(Delta);
+
+        static const FText GainFormat = LOCTEXT("PointsGainFormat", "+{0}");
+        static const FText LoseFormat = LOCTEXT("PointsLoseFormat", "-{0}");
+
+        const FText FormattedDelta = FText::AsNumber(AbsDelta, &NoGroupingOptions);
+        PointsDeltaText->SetText(FText::Format(bIsGain ? GainFormat : LoseFormat, FormattedDelta));
+        PointsDeltaText->SetColorAndOpacity(FSlateColor(bIsGain ? GainPointsColor : LosePointsColor));
+        PointsDeltaText->SetVisibility(ESlateVisibility::HitTestInvisible);
+
+        if (PointsDeltaAnim)
+        {
+            PlayAnimation(PointsDeltaAnim, 0.0f, 1, EUMGSequencePlayMode::Forward, 1.0f);
+        }
+    }
 }
 
 void UHamaMainWidget::HandleKillsUpdate(int32 NewKills)
@@ -759,6 +792,9 @@ void UHamaMainWidget::HideTaskBox()
 void UHamaMainWidget::UnbindAllEvents()
 {
     ResetReviveUI();
+
+    bPointsInitialized = false;
+    LastKnownPoints = 0;
 
     if (CachedHamaChar.IsValid())
     {

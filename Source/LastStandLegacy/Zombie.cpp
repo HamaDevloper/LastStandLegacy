@@ -133,10 +133,19 @@ void AZombie::BeginPlay()
         }
     }
 
-    if (!HasAuthority()) return;
+    CachedDirector = GetWorld()->GetSubsystem<UZombieDirectorSubsystem>();
+
+    if (!HasAuthority())
+    {
+        if (PoolState == EZombiePoolState::Alive && CachedDirector && !bRegisteredWithDirector)
+        {
+            CachedDirector->RegisterZombie(this);
+            bRegisteredWithDirector = true;
+        }
+        return;
+    }
 
     CachedGS = GetWorld()->GetGameState<ALastStandLegacyGameState>();
-    CachedDirector = GetWorld()->GetSubsystem<UZombieDirectorSubsystem>();
 
     if (!MeshToSelect.IsEmpty())
     {
@@ -155,7 +164,7 @@ void AZombie::EndPlay(const EEndPlayReason::Type EndPlayReason)
         World->GetTimerManager().ClearTimer(TimerHandle_Dormant);
     }
 
-    if (HasAuthority() && bRegisteredWithDirector && CachedDirector)
+    if (bRegisteredWithDirector && CachedDirector)
     {
         CachedDirector->UnregisterZombie(this);
         bRegisteredWithDirector = false;
@@ -387,6 +396,25 @@ void AZombie::OnRep_PoolState()
 {
     bIsDead = (PoolState != EZombiePoolState::Alive);
     ApplyStateVisualsAndPhysics(PoolState);
+
+    if (!CachedDirector && GetWorld())
+    {
+        CachedDirector = GetWorld()->GetSubsystem<UZombieDirectorSubsystem>();
+    }
+
+    if (CachedDirector)
+    {
+        if (PoolState == EZombiePoolState::Alive && !bRegisteredWithDirector)
+        {
+            CachedDirector->RegisterZombie(this);
+            bRegisteredWithDirector = true;
+        }
+        else if (PoolState != EZombiePoolState::Alive && bRegisteredWithDirector)
+        {
+            CachedDirector->UnregisterZombie(this);
+            bRegisteredWithDirector = false;
+        }
+    }
 }
 
 void AZombie::ApplyStateVisualsAndPhysics(EZombiePoolState NewState)

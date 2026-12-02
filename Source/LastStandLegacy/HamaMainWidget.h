@@ -128,6 +128,23 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "UI | Throwables")
     FVector2D ThrowableIconSize = FVector2D(32.0f, 32.0f);
 
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UCommonTextBlock> PointsDeltaText;
+
+    // لە بەشی Animations زیادی بکە
+    UPROPERTY(Transient, meta = (BindWidgetAnimOptional))
+    TObjectPtr<UWidgetAnimation> PointsDeltaAnim;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "UI | Points")
+    FLinearColor GainPointsColor = FLinearColor(1.0f, 0.85f, 0.0f, 1.0f); // زەرد/ئاڵتوونی وەک CoD
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "UI | Points")
+    FLinearColor LosePointsColor = FLinearColor(0.9f, 0.1f, 0.1f, 1.0f);
+
+private:
+    int32 LastKnownPoints = 0;
+    bool bPointsInitialized = false;
+
 public:
     // --- Event Handlers ---
     UFUNCTION()

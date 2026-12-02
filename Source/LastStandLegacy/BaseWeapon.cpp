@@ -230,7 +230,7 @@ float ABaseWeapon::CalculateBulletSpread()
         else if (MoveComp->IsFalling()) CurrentSpread *= CurrentWeaponData.AirSpreadMultiplier;
     }
 
-    if (OwnerCharacter && OwnerCharacter->HasDeadshot()) CurrentSpread *= 0.65f;
+    //if (OwnerCharacter && OwnerCharacter->HasDeadshot()) CurrentSpread *= 0.65f;
 
     return CurrentSpread;
 }

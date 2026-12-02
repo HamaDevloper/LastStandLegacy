@@ -310,10 +310,8 @@ void UZombieDirectorSubsystem::ExecuteElectricCherryBlast(AActor* InstigatorPawn
                 1.5f
             );
 #endif
-            // ١. لێدانی دەمەیجی جێگیر و بەرز بە هەموو زۆمبییەکانی ناو بازنەکە وەک یەک
             UGameplayStatics::ApplyDamage(Zombie, FixedDamage, InstigatorController, InstigatorPawn, UDamageType::StaticClass());
 
-            // ٢. ئەگەر زۆمبییەکە لە ڕاوندی بەرز بوو و بە دەمەیجەکە نەمرد، ستەنی بکە تا ئەەنیمەیشنەکەی تەواو دەبێت
             if (!Zombie->IsDead())
             {
                 Zombie->ApplyElectricStun();
@@ -324,7 +322,7 @@ void UZombieDirectorSubsystem::ExecuteElectricCherryBlast(AActor* InstigatorPawn
 
 void UZombieDirectorSubsystem::Tick(float DeltaTime)
 {
-    //return;
+    return;
     Super::Tick(DeltaTime);
 
     UWorld* World = GetWorld();

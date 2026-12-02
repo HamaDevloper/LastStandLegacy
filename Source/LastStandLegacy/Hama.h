@@ -448,9 +448,6 @@ protected:
     bool bHasPerformedDive = false;
     FRotator TargetSnapRotation;
 
-    UPROPERTY()
-    TObjectPtr<AZombie> SnapTarget;
-
     FName SnapSocketName = FName("spine_03");
 
     float SnapInterpSpeed = 45.f;
@@ -544,7 +541,6 @@ public:
 
         bool HasFastHands() const { return OwnedPerks.Contains(FName("FastHands")); }
         bool HasDoubleTap() const { return OwnedPerks.Contains(FName("DoubleTap")); }
-        bool HasDeadshot() const { return OwnedPerks.Contains(FName("Deadshot")); }
         bool HasMuleKick() const { return OwnedPerks.Contains(FName("MuleKick")); }
         bool HasQuickRevive() const { return OwnedPerks.Contains(FName("QuickRevive")); }
         bool HasVampireMeleePerk() const { return OwnedPerks.Contains(FName("VampireMeleePerk")); }
@@ -756,4 +752,40 @@ protected:
     UMaterialInterface* ZombieOutlineMaterial;
 
     void SetEagleEyeOutlineEnabled(bool bEnabled);
+
+    UPROPERTY(EditDefaultsOnly, Category = "Aim|FPP")
+    float DefaultFOV = 90.0f;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Aim|FPP")
+    float ADSFOV = 65.0f;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Aim|FPP")
+    float ADSInterpSpeed = 12.0f;
+
+    // Shweni Camera la kati FPP ADS (yan dtwanit la Weapon-akawa weribgrit)
+    UPROPERTY(EditDefaultsOnly, Category = "Aim|FPP")
+    FVector DefaultFPPCamOffset = FVector(0.f, 0.f, 64.f);
+
+    UPROPERTY(EditDefaultsOnly, Category = "Aim|FPP")
+    FVector ADSFPPCamOffset = FVector(15.f, 0.f, 64.f);
+
+    float CurrentAimAlpha = 0.0f;
+
+    UPROPERTY(Transient)
+    TArray<FKey> CachedGamepadAimKeys;
+
+    UFUNCTION()
+    void CacheGamepadAimKeys();
+
+    UPROPERTY(EditDefaultsOnly, Category = "Aim|Assist")
+    float AimAssistMinDot = 0.99f;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Aim|Assist")
+    float SnapMaxTime = 0.3f;
+
+    TWeakObjectPtr<AZombie> SnapTarget;
+    float SnapElapsed = 0.0f;
+    float SnapZOffset = 0.0f;
+
+    void StopSnap();
 };

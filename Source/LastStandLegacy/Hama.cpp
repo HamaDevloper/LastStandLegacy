@@ -140,6 +140,14 @@ void AHama::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
         ClearAllReviveTimers();
     }
+
+    if (OwnerController && OwnerController->GetLocalPlayer())
+    {
+        if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(OwnerController->GetLocalPlayer()))
+        {
+            Subsystem->ControlMappingsRebuiltDelegate.RemoveDynamic(this, &AHama::CacheGamepadAimKeys);
+        }
+    }
 }
 
 void AHama::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -266,27 +274,33 @@ void AHama::PawnClientRestart()
     }
 }
 
+void AHama::StopSnap()
+{
+    SnapTarget.Reset();
+    SnapElapsed = 0.0f;
+    SnapZOffset = 0.0f;
+    SetActorTickEnabled(false);
+}
+
 void AHama::Tick(float DeltaTime)
 {
     Super::Tick(DeltaTime);
 
-    if (!IsLocallyControlled()) return;
+    AZombie* Target = SnapTarget.Get();
+    SnapElapsed += DeltaTime;
 
-    if (!OwnerController || !SnapTarget)
+    if (!bIsAimButtonHold || SnapElapsed > SnapMaxTime || !IsLocallyControlled()
+        || !OwnerController || !IsValid(Target) || Target->IsDead())
     {
+        StopSnap();
         return;
     }
 
-    if (SnapTarget->IsDead())
+    const float LookX = OwnerController->GetInputAnalogKeyState(EKeys::Gamepad_RightX);
+    const float LookY = OwnerController->GetInputAnalogKeyState(EKeys::Gamepad_RightY);
+    if (LookX * LookX + LookY * LookY > FMath::Square(0.6f))
     {
-        SnapTarget = nullptr;
-        return;
-    }
-
-    USkeletalMeshComponent* TargetMesh = SnapTarget->GetMesh();
-    if (!TargetMesh)
-    {
-        SnapTarget = nullptr;
+        StopSnap();
         return;
     }
 
@@ -294,28 +308,18 @@ void AHama::Tick(float DeltaTime)
     FRotator CurrentCamRot;
     OwnerController->GetPlayerViewPoint(CurrentCamLoc, CurrentCamRot);
 
-    FVector SnapLocation;
-    if (TargetMesh->DoesSocketExist(SnapSocketName))
-    {
-        FVector SocketLoc = TargetMesh->GetSocketLocation(SnapSocketName);
-        FVector ActorLoc = SnapTarget->GetActorLocation();
+    FVector SnapLocation = Target->GetActorLocation();
+    SnapLocation.Z += SnapZOffset;
 
-        SnapLocation = FVector(ActorLoc.X, ActorLoc.Y, SocketLoc.Z);
-    }
-    else
-    {
-        SnapLocation = SnapTarget->GetActorLocation();
-    }
-
-    FRotator TargetRot = (SnapLocation - CurrentCamLoc).Rotation();
-    FRotator CurrentRot = OwnerController->GetControlRotation();
-    FRotator NewRot = FMath::RInterpConstantTo(CurrentRot, TargetRot, DeltaTime, SnapInterpSpeed);
+    const FRotator TargetRot = (SnapLocation - CurrentCamLoc).Rotation();
+    const FRotator CurrentRot = OwnerController->GetControlRotation();
+    const FRotator NewRot = FMath::RInterpConstantTo(CurrentRot, TargetRot, DeltaTime, SnapInterpSpeed);
 
     OwnerController->SetControlRotation(NewRot);
 
-    if (CurrentRot.Equals(TargetRot, 0.1f))
+    if (NewRot.Equals(TargetRot, 0.1f))
     {
-        SnapTarget = nullptr;
+        StopSnap();
     }
 }
 
@@ -1702,6 +1706,8 @@ void AHama::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
         
         EnhancedInput->BindAction(IA_UseGobbleGum, ETriggerEvent::Started, this, &AHama::HandleUseGobbleGum);
     }
+
+    CacheGamepadAimKeys();
 }
 
 // -----------------------------------------------------------------------------
@@ -1762,106 +1768,142 @@ void AHama::AimActionPressed()
         OnAim(true);
     }
 
-    bool bIsGamepadAiming = false;
-
-    if (OwnerController)
+    if (OwnerController && !CachedGamepadAimKeys.IsEmpty())
     {
-        if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(OwnerController->GetLocalPlayer()))
+        for (const FKey& Key : CachedGamepadAimKeys)
         {
-            TArray<FKey> BoundKeys = Subsystem->QueryKeysMappedToAction(AimAction);
-
-            for (const FKey& Key : BoundKeys)
+            if (OwnerController->IsInputKeyDown(Key))
             {
-                if (Key.IsGamepadKey() && OwnerController->IsInputKeyDown(Key))
-                {
-                    bIsGamepadAiming = true;
-                    break;
-                }
+                AimPressedSitck();
+                break;
             }
         }
-    }
-
-    if (bIsGamepadAiming)
-    {
-        AimPressedSitck();
     }
 }
 
 void AHama::AimActionReleased()
 {
-    if (!HamaComponent || !CurrentWeapon) return;
     bIsAimButtonHold = false;
+    SnapTarget = nullptr;
+    SetActorTickEnabled(false);
+
+    if (!HamaComponent || !CurrentWeapon) return;
 
     HamaComponent->SetAiming(false);
     OnAim(false);
+}
 
-    SnapTarget = nullptr;
-    //SetActorTickEnabled(false);
+void AHama::CacheGamepadAimKeys()
+{
+    CachedGamepadAimKeys.Reset();
+
+    APlayerController* PC = Cast<APlayerController>(GetController());
+    if (!PC || !PC->IsLocalController() || !AimAction) return;
+
+    if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
+    {
+        Subsystem->ControlMappingsRebuiltDelegate.AddUniqueDynamic(this, &AHama::CacheGamepadAimKeys);
+
+        const TArray<FKey> BoundKeys = Subsystem->QueryKeysMappedToAction(AimAction);
+        for (const FKey& Key : BoundKeys)
+        {
+            if (Key.IsGamepadKey())
+            {
+                CachedGamepadAimKeys.Add(Key);
+            }
+        }
+    }
 }
 
 void AHama::AimPressedSitck()
 {
     if (!OwnerController || !CurrentWeapon) return;
 
-    FVector  StartLocation;
+    UWorld* World = GetWorld();
+    if (!World) return;
+
+    UZombieDirectorSubsystem* Director = World->GetSubsystem<UZombieDirectorSubsystem>();
+    if (!Director) return;
+
+    const TArray<TWeakObjectPtr<AZombie>>& ActiveZombies = Director->GetActiveZombies();
+    if (ActiveZombies.IsEmpty()) return;
+
+    FVector StartLocation;
     FRotator StartRotation;
     OwnerController->GetPlayerViewPoint(StartLocation, StartRotation);
-    FVector CameraForward = StartRotation.Vector();
+    const FVector CameraForward = StartRotation.Vector();
 
-    float WeaponRange = CurrentWeapon->GetWeaponMaxRange();
-    float BestDotProduct = 0.99f;
+    const float WeaponRange = CurrentWeapon->GetWeaponMaxRange();
+    const float WeaponRangeSq = WeaponRange * WeaponRange;
+    const float MinDotSq = AimAssistMinDot * AimAssistMinDot;
 
-    AZombie* TargetToSnap = nullptr;
-    FVector  FinalSnapLocation;
+    static const FName SpineSocket(TEXT("spine_04"));
 
-    TArray<AActor*> OverlappedZombies;
-    TArray<AActor*> ActorsToIgnore;
-    ActorsToIgnore.Add(this);
-
-    UKismetSystemLibrary::SphereOverlapActors(
-        this, StartLocation, WeaponRange,
-        TArray<TEnumAsByte<EObjectTypeQuery>>(),
-        AZombie::StaticClass(), ActorsToIgnore, OverlappedZombies);
-
-    FName TargetSocket = HasDeadshot() ? FName("head") : FName("spine_04");
-
-    for (AActor* Actor : OverlappedZombies)
+    struct FAimCandidate
     {
-        AZombie* PotentialTarget = Cast<AZombie>(Actor);
-        if (!PotentialTarget || PotentialTarget->IsDead()) continue;
+        AZombie* Zombie;
+        FVector TargetLocation;
+        float DotSq;
+    };
+    TArray<FAimCandidate, TInlineAllocator<8>> Candidates;
+
+    for (const TWeakObjectPtr<AZombie>& Entry : ActiveZombies)
+    {
+        AZombie* PotentialTarget = Entry.Get();
+        if (!IsValid(PotentialTarget) || PotentialTarget->IsDead()) continue;
+
+        const FVector ActorLoc = PotentialTarget->GetActorLocation();
+        if (FVector::DistSquared(StartLocation, ActorLoc) > WeaponRangeSq) continue;
 
         USkeletalMeshComponent* PotMesh = PotentialTarget->GetMesh();
         if (!PotMesh) continue;
 
-        FVector TargetLocation = PotMesh->DoesSocketExist(TargetSocket)
-            ? PotMesh->GetSocketLocation(TargetSocket)
-            : PotentialTarget->GetActorLocation();
+        const FVector TargetLocation = PotMesh->DoesSocketExist(SpineSocket)
+            ? PotMesh->GetSocketLocation(SpineSocket)
+            : ActorLoc;
 
-        FVector ToTargetDir = (TargetLocation - StartLocation).GetSafeNormal();
-        float   CurrentDot = FVector::DotProduct(CameraForward, ToTargetDir);
+        const FVector ToTarget = TargetLocation - StartLocation;
+        const float RawDot = FVector::DotProduct(CameraForward, ToTarget);
+        if (RawDot <= 0.0f) continue;
 
-        if (CurrentDot > BestDotProduct)
+        const float DistToTargetSq = ToTarget.SizeSquared();
+        if (DistToTargetSq < KINDA_SMALL_NUMBER) continue;
+
+        const float CurrentDotSq = (RawDot * RawDot) / DistToTargetSq;
+        if (CurrentDotSq > MinDotSq)
         {
-            FHitResult           LineHit;
-            FCollisionQueryParams QueryParams;
-            QueryParams.AddIgnoredActor(this);
-            QueryParams.AddIgnoredActor(PotentialTarget);
-
-            if (!GetWorld()->LineTraceSingleByChannel(
-                LineHit, StartLocation, TargetLocation, ECC_Visibility, QueryParams))
-            {
-                BestDotProduct = CurrentDot;
-                TargetToSnap = PotentialTarget;
-                FinalSnapLocation = TargetLocation;
-            }
+            Candidates.Add({ PotentialTarget, TargetLocation, CurrentDotSq });
         }
     }
 
-    if (TargetToSnap)
+    if (Candidates.IsEmpty()) return;
+
+    if (Candidates.Num() > 1)
     {
-        SnapTarget = TargetToSnap;
-        SnapSocketName = TargetSocket;
-        SetActorTickEnabled(true);
+        Candidates.Sort([](const FAimCandidate& A, const FAimCandidate& B)
+            {
+                return A.DotSq > B.DotSq;
+            });
+    }
+
+    FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AimAssistTrace), false, this);
+    QueryParams.AddIgnoredActor(CurrentWeapon);
+    for (const FAimCandidate& C : Candidates)
+    {
+        QueryParams.AddIgnoredActor(C.Zombie);
+    }
+
+    FHitResult LineHit;
+    for (const FAimCandidate& Candidate : Candidates)
+    {
+        if (!World->LineTraceSingleByChannel(LineHit, StartLocation, Candidate.TargetLocation, ECC_Visibility, QueryParams))
+        {
+            SnapTarget = Candidate.Zombie;
+            SnapZOffset = Candidate.TargetLocation.Z - Candidate.Zombie->GetActorLocation().Z;
+            SnapElapsed = 0.0f;
+            SetActorTickEnabled(true);
+            break;
+        }
     }
 }
 
