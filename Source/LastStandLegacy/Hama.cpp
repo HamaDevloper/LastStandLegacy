@@ -1739,8 +1739,8 @@ void AHama::FireActionPressed()
 
 void AHama::FireActionReleased()
 {
-    if (!HamaComponent || !CurrentWeapon) return;
     bIsFireButtonHold = false;
+    if (!HamaComponent || !CurrentWeapon) return;
     CurrentWeapon->StopFire();
 }
 
@@ -1795,12 +1795,13 @@ void AHama::AimActionPressed()
 void AHama::AimActionReleased()
 {
     bIsAimButtonHold = false;
-    SnapTarget = nullptr;
-    SetActorTickEnabled(false);
+    StopSnap();
 
-    if (!HamaComponent || !CurrentWeapon) return;
+    if (HamaComponent)
+    {
+        HamaComponent->SetAiming(false);
+    }
 
-    HamaComponent->SetAiming(false);
     OnAim(false);
 }
 
