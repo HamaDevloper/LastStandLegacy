@@ -2,7 +2,7 @@
 #include "Hama.h"
 #include "BaseWeapon.h"
 #include "HamaMovementComponent.h"
-//#include "Animation/AimOffsetBlendSpace1D.h"
+#include "Animation/AimOffsetBlendSpace1D.h"
 
 void UHamaAnimInstance::NativeInitializeAnimation()
 {
@@ -75,14 +75,26 @@ void UHamaAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
     bIsFalling = MovementComponent->IsFalling();
     bIsDowned = MovementComponent->bDowned;
     bIsAiming = MovementComponent->bAiming;
+    bIsLocallyControlledOrServer = HamaCharacter->IsLocallyControlled() || HamaCharacter->HasAuthority();
 }
 
 void UHamaAnimInstance::NativeThreadSafeUpdateAnimation(float DeltaSeconds)
 {
     Super::NativeThreadSafeUpdateAnimation(DeltaSeconds);
 
-    const float DeltaPitch = FRotator::NormalizeAxis(CachedAimRotation.Pitch - CachedActorRotation.Pitch);
-    Pitch = FMath::Clamp(DeltaPitch, -90.f, 90.f);
+    const float RawDeltaPitch = FRotator::NormalizeAxis(CachedAimRotation.Pitch - CachedActorRotation.Pitch);
+    const float TargetPitch = FMath::Clamp(RawDeltaPitch, -90.f, 90.f);
+
+    // ئەگەر خۆتیت، ڕاستەوخۆ بەبێ دواکەوتن دایبنێ (Zero Input Lag)
+    // ئەگەر یاریزانی ترە، نەرمی بکەرەوە بۆ نەهێشتنی لەرینی نێتۆرک (Network Jitter)
+    if (bIsLocallyControlledOrServer)
+    {
+        Pitch = TargetPitch;
+    }
+    else
+    {
+        Pitch = FMath::FInterpTo(Pitch, TargetPitch, DeltaSeconds, 20.0f);
+    }
 
     const FVector2D Velocity2D(PlayerVelocity.X, PlayerVelocity.Y);
     const float SpeedSq = Velocity2D.SizeSquared();

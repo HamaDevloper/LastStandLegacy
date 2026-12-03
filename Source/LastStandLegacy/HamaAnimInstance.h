@@ -92,4 +92,5 @@ protected:
 
     bool bCachedHasAcceleration = false;
     bool bCachedWantsToSprint = false;
+    bool bIsLocallyControlledOrServer = false;
 };

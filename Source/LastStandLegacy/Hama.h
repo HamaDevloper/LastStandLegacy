@@ -1,6 +1,4 @@
-﻿// Fill out your copyright notice in the Description page of Project Settings.
-
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
@@ -749,22 +747,22 @@ protected:
 
     void SetEagleEyeOutlineEnabled(bool bEnabled);
 
-    UPROPERTY(EditDefaultsOnly, Category = "Aim|FPP")
-    float DefaultFOV = 90.0f;
+    FVector DefaultFPCameraRelLoc = FVector::ZeroVector;
+    float DefaultFPCameraFOV = 90.0f;
+    float ADSAlpha = 0.0f;
 
-    UPROPERTY(EditDefaultsOnly, Category = "Aim|FPP")
-    float ADSFOV = 65.0f;
-
-    UPROPERTY(EditDefaultsOnly, Category = "Aim|FPP")
+    UPROPERTY(EditDefaultsOnly, Category = "Camera|ADS")
     float ADSInterpSpeed = 12.0f;
 
-    UPROPERTY(EditDefaultsOnly, Category = "Aim|FPP")
-    FVector DefaultFPPCamOffset = FVector(0.f, 0.f, 64.f);
+    UPROPERTY(EditDefaultsOnly, Category = "Camera|ADS")
+    float DefaultADSFOV = 65.0f;
 
-    UPROPERTY(EditDefaultsOnly, Category = "Aim|FPP")
-    FVector ADSFPPCamOffset = FVector(15.f, 0.f, 64.f);
+    void UpdateAimSnap(float DeltaTime);
+    void UpdateFPPADSCamera(float DeltaTime);
+    bool IsFPPADSActive() const;
 
-    float CurrentAimAlpha = 0.0f;
+    UFUNCTION(BlueprintCallable, Category = "Camera|Settings")
+    void SetPlayerFOV(float NewFOV);
 
     UPROPERTY(Transient)
     TArray<FKey> CachedGamepadAimKeys;

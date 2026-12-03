@@ -120,6 +120,12 @@ void AHama::BeginPlay()
         CreateDefaultWeapon();
         InitializeDownedWeapon();
     }
+
+    if (FPCamera)
+    {
+        DefaultFPCameraRelLoc = FPCamera->GetRelativeLocation();
+        DefaultFPCameraFOV = FPCamera->FieldOfView;
+    }
 }
 
 void AHama::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -286,6 +292,25 @@ void AHama::Tick(float DeltaTime)
 {
     Super::Tick(DeltaTime);
 
+    GEngine->AddOnScreenDebugMessage(1, 1, FColor::Red, "...");
+    if (SnapTarget.IsValid())
+    {
+        UpdateAimSnap(DeltaTime);
+    }
+
+    if (bIsInFirstPerson && IsLocallyControlled())
+    {
+        UpdateFPPADSCamera(DeltaTime);
+    }
+
+    if (!SnapTarget.IsValid() && !IsFPPADSActive() && ADSAlpha <= 0.001f)
+    {
+        SetActorTickEnabled(false);
+    }
+}
+
+void AHama::UpdateAimSnap(float DeltaTime)
+{
     AZombie* Target = SnapTarget.Get();
     SnapElapsed += DeltaTime;
 
@@ -320,6 +345,60 @@ void AHama::Tick(float DeltaTime)
     if (NewRot.Equals(TargetRot, 0.1f))
     {
         StopSnap();
+    }
+}
+
+void AHama::SetPlayerFOV(float NewFOV)
+{
+    DefaultFPCameraFOV = FMath::Clamp(NewFOV, 60.0f, 120.0f);
+
+    if (FPCamera && !IsFPPADSActive() && ADSAlpha <= 0.001f)
+    {
+        FPCamera->SetFieldOfView(DefaultFPCameraFOV);
+    }
+
+    if (TPCamera) TPCamera->SetFieldOfView(DefaultFPCameraFOV);
+}
+
+bool AHama::IsFPPADSActive() const
+{
+    return bIsInFirstPerson && IsLocallyControlled() && FPCamera
+        && HamaComponent && HamaComponent->IsAiming()
+        && !HamaComponent->IsDowned() && !IsDiving() && !IsSliding()
+        && CurrentWeapon != nullptr;
+}
+
+void AHama::UpdateFPPADSCamera(float DeltaTime)
+{
+    if (!FPCamera) return;
+
+    const bool bShouldADS = IsFPPADSActive();
+    const float TargetAlpha = bShouldADS ? 1.0f : 0.0f;
+    ADSAlpha = FMath::FInterpTo(ADSAlpha, TargetAlpha, DeltaTime, ADSInterpSpeed);
+
+    FVector TargetRelLoc = DefaultFPCameraRelLoc;
+
+    if (CurrentWeapon && CurrentWeapon->WeaponMesh && CurrentWeapon->WeaponMesh->DoesSocketExist(TEXT("Sights")))
+    {
+        const FVector SightWorldLoc = CurrentWeapon->WeaponMesh->GetSocketLocation(TEXT("Sights"));
+        if (USceneComponent* CamParent = FPCamera->GetAttachParent())
+        {
+            const FTransform ParentTransform = CamParent->GetSocketTransform(FPCamera->GetAttachSocketName());
+            TargetRelLoc = ParentTransform.InverseTransformPosition(SightWorldLoc);
+        }
+    }
+
+    FPCamera->SetRelativeLocation(FMath::Lerp(DefaultFPCameraRelLoc, TargetRelLoc, ADSAlpha));
+
+    const float ADSFOV = FMath::Min(DefaultADSFOV, DefaultFPCameraFOV * 0.75f);
+    const float TargetFOV = bShouldADS ? ADSFOV : DefaultFPCameraFOV;
+    FPCamera->SetFieldOfView(FMath::FInterpTo(FPCamera->FieldOfView, TargetFOV, DeltaTime, ADSInterpSpeed));
+
+    if (!bShouldADS && ADSAlpha <= 0.001f)
+    {
+        ADSAlpha = 0.0f;
+        FPCamera->SetRelativeLocation(DefaultFPCameraRelLoc);
+        FPCamera->SetFieldOfView(DefaultFPCameraFOV);
     }
 }
 
@@ -1745,14 +1824,14 @@ void AHama::FireActionReleased()
 }
 
 void AHama::AimActionPressed()
-{  
+{
     bIsAimButtonHold = true;
 
     if (IsDrinkingPerk()) return;
     if (IsMeleeing()) return;
     if (CurrentReviveTarget.Get()) return;
     if (bIsCurrentlyReviving || IsRevivingSomeone()) return;
-    
+
     if (IsBrawlerModeActive())
     {
         MeleeActionPressed();
@@ -1779,6 +1858,11 @@ void AHama::AimActionPressed()
         OnAim(true);
     }
 
+    if (bIsInFirstPerson && IsLocallyControlled())
+    {
+        SetActorTickEnabled(true);
+    }
+
     if (OwnerController && !CachedGamepadAimKeys.IsEmpty())
     {
         for (const FKey& Key : CachedGamepadAimKeys)
@@ -1803,8 +1887,12 @@ void AHama::AimActionReleased()
     }
 
     OnAim(false);
-}
 
+    if (bIsInFirstPerson && IsLocallyControlled() && ADSAlpha > 0.001f)
+    {
+        SetActorTickEnabled(true);
+    }
+}
 void AHama::CacheGamepadAimKeys()
 {
     CachedGamepadAimKeys.Reset();
@@ -2135,6 +2223,13 @@ bool AHama::ShouldShowFirstPersonView() const
 void AHama::UpdateCameraAndMeshVisibility()
 {
     const bool bUseFPP = ShouldShowFirstPersonView();
+
+    if (!bUseFPP && FPCamera)
+    {
+        ADSAlpha = 0.0f;
+        FPCamera->SetRelativeLocation(DefaultFPCameraRelLoc);
+        FPCamera->SetFieldOfView(DefaultFPCameraFOV);
+    }
 
     if (TPCamera && FPCamera)
     {
