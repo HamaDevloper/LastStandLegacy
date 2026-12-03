@@ -897,7 +897,7 @@ float AZombie::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent, A
             Attacker = Cast<AHama>(EventInstigator->GetPawn());
         }
 
-        const bool bHasVampirePerk = (Attacker && Attacker->HasVampireMeleePerk());
+        const bool bHasVampirePerk = (Attacker && Attacker->HasVampireMelee());
 
         if (TargetPlayerState)
         {

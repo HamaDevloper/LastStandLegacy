@@ -542,7 +542,7 @@ public:
         FORCEINLINE bool HasDoubleTap() const { static const FName Name(TEXT("DoubleTap"));        return OwnedPerks.Contains(Name); }
         FORCEINLINE bool HasMuleKick() const { static const FName Name(TEXT("MuleKick"));         return OwnedPerks.Contains(Name); }
         FORCEINLINE bool HasQuickRevive() const { static const FName Name(TEXT("QuickRevive"));      return OwnedPerks.Contains(Name); }
-        FORCEINLINE bool HasVampireMeleePerk() const { static const FName Name(TEXT("VampireMeleePerk")); return OwnedPerks.Contains(Name); }
+        FORCEINLINE bool HasVampireMelee() const { static const FName Name(TEXT("VampireMelee")); return OwnedPerks.Contains(Name); }
         FORCEINLINE bool HasSteadyHand() const { static const FName Name(TEXT("SteadyHand"));       return OwnedPerks.Contains(Name); }
         FORCEINLINE bool HasElectricCherry() const { static const FName Name(TEXT("ElectricCherry"));   return OwnedPerks.Contains(Name); }
 

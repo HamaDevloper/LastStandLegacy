@@ -1728,7 +1728,12 @@ void AHama::FireActionPressed()
         return;
     }
 
-    if (!CurrentWeapon || IsMeleeing()) return;
+    if (IsMeleeing()) return;
+    if (!CurrentWeapon)
+    {
+        MeleeActionPressed();
+        return;
+    }
     CurrentWeapon->StartFire();
 }
 
@@ -1754,7 +1759,13 @@ void AHama::AimActionPressed()
         return;
     }
 
-    if (!HamaComponent || !CurrentWeapon) return;
+    if (!CurrentWeapon)
+    {
+        MeleeActionPressed();
+        return;
+    }
+
+    if (!HamaComponent) return;
 
     if (HamaComponent->IsSprinting())
     {
@@ -2228,7 +2239,7 @@ void AHama::ResetValuesAfterSprint()
         }
     }
 
-    if (bIsAimButtonHold)
+    if (bIsAimButtonHold && CurrentWeapon)
     {
         if (HamaComponent)
         {
@@ -2947,7 +2958,7 @@ void AHama::OnMeleeMontageBlendingOut(UAnimMontage* Montage, bool bInterrupted)
         UpdateWeaponVisibility();
         CheckAndAutoReloadWeapon();
 
-        if (!bInterrupted && bIsAimButtonHold && !IsBrawlerModeActive() && HamaComponent)
+        if (!bInterrupted && bIsAimButtonHold && CurrentWeapon &&!IsBrawlerModeActive() && HamaComponent)
         {
             HamaComponent->SetAiming(true);
             OnAim(true);
@@ -3405,12 +3416,12 @@ void AHama::ProcessBufferedInputs()
 {
     if (!IsLocallyControlled() || bIsDead || IsDowned()) return;
 
-    if (bIsAimButtonHold)
+    if (bIsAimButtonHold && CurrentWeapon)
     {
         AimActionPressed();
     }
 
-    if (bIsFireButtonHold)
+    if (bIsFireButtonHold && CurrentWeapon)
     {
         FireActionPressed();
     }
