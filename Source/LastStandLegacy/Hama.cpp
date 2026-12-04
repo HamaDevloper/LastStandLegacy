@@ -120,12 +120,6 @@ void AHama::BeginPlay()
         CreateDefaultWeapon();
         InitializeDownedWeapon();
     }
-
-    if (FPCamera)
-    {
-        DefaultFPCameraRelLoc = FPCamera->GetRelativeLocation();
-        DefaultFPCameraFOV = FPCamera->FieldOfView;
-    }
 }
 
 void AHama::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -298,12 +292,7 @@ void AHama::Tick(float DeltaTime)
         UpdateAimSnap(DeltaTime);
     }
 
-    if (bIsInFirstPerson && IsLocallyControlled())
-    {
-        UpdateFPPADSCamera(DeltaTime);
-    }
-
-    if (!SnapTarget.IsValid() && !IsFPPADSActive() && ADSAlpha <= 0.001f)
+    if (!SnapTarget.IsValid())
     {
         SetActorTickEnabled(false);
     }
@@ -348,59 +337,6 @@ void AHama::UpdateAimSnap(float DeltaTime)
     }
 }
 
-void AHama::SetPlayerFOV(float NewFOV)
-{
-    DefaultFPCameraFOV = FMath::Clamp(NewFOV, 60.0f, 120.0f);
-
-    if (FPCamera && !IsFPPADSActive() && ADSAlpha <= 0.001f)
-    {
-        FPCamera->SetFieldOfView(DefaultFPCameraFOV);
-    }
-
-    if (TPCamera) TPCamera->SetFieldOfView(DefaultFPCameraFOV);
-}
-
-bool AHama::IsFPPADSActive() const
-{
-    return bIsInFirstPerson && IsLocallyControlled() && FPCamera
-        && HamaComponent && HamaComponent->IsAiming()
-        && !HamaComponent->IsDowned() && !IsDiving() && !IsSliding()
-        && CurrentWeapon != nullptr;
-}
-
-void AHama::UpdateFPPADSCamera(float DeltaTime)
-{
-    if (!FPCamera) return;
-
-    const bool bShouldADS = IsFPPADSActive();
-    const float TargetAlpha = bShouldADS ? 1.0f : 0.0f;
-    ADSAlpha = FMath::FInterpTo(ADSAlpha, TargetAlpha, DeltaTime, ADSInterpSpeed);
-
-    FVector TargetRelLoc = DefaultFPCameraRelLoc;
-
-    if (CurrentWeapon && CurrentWeapon->WeaponMesh && CurrentWeapon->WeaponMesh->DoesSocketExist(TEXT("Sights")))
-    {
-        const FVector SightWorldLoc = CurrentWeapon->WeaponMesh->GetSocketLocation(TEXT("Sights"));
-        if (USceneComponent* CamParent = FPCamera->GetAttachParent())
-        {
-            const FTransform ParentTransform = CamParent->GetSocketTransform(FPCamera->GetAttachSocketName());
-            TargetRelLoc = ParentTransform.InverseTransformPosition(SightWorldLoc);
-        }
-    }
-
-    FPCamera->SetRelativeLocation(FMath::Lerp(DefaultFPCameraRelLoc, TargetRelLoc, ADSAlpha));
-
-    const float ADSFOV = FMath::Min(DefaultADSFOV, DefaultFPCameraFOV * 0.75f);
-    const float TargetFOV = bShouldADS ? ADSFOV : DefaultFPCameraFOV;
-    FPCamera->SetFieldOfView(FMath::FInterpTo(FPCamera->FieldOfView, TargetFOV, DeltaTime, ADSInterpSpeed));
-
-    if (!bShouldADS && ADSAlpha <= 0.001f)
-    {
-        ADSAlpha = 0.0f;
-        FPCamera->SetRelativeLocation(DefaultFPCameraRelLoc);
-        FPCamera->SetFieldOfView(DefaultFPCameraFOV);
-    }
-}
 
 void AHama::OnInteractSphereBeginOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor, UPrimitiveComponent* OtherComp, int32 OtherBodyIndex, bool bFromSweep, const FHitResult& SweepResult)
 {
@@ -1858,11 +1794,6 @@ void AHama::AimActionPressed()
         OnAim(true);
     }
 
-    if (bIsInFirstPerson && IsLocallyControlled())
-    {
-        SetActorTickEnabled(true);
-    }
-
     if (OwnerController && !CachedGamepadAimKeys.IsEmpty())
     {
         for (const FKey& Key : CachedGamepadAimKeys)
@@ -1887,11 +1818,7 @@ void AHama::AimActionReleased()
     }
 
     OnAim(false);
-
-    if (bIsInFirstPerson && IsLocallyControlled() && ADSAlpha > 0.001f)
-    {
-        SetActorTickEnabled(true);
-    }
+    SetActorTickEnabled(true);
 }
 void AHama::CacheGamepadAimKeys()
 {
@@ -2224,13 +2151,6 @@ void AHama::UpdateCameraAndMeshVisibility()
 {
     const bool bUseFPP = ShouldShowFirstPersonView();
 
-    if (!bUseFPP && FPCamera)
-    {
-        ADSAlpha = 0.0f;
-        FPCamera->SetRelativeLocation(DefaultFPCameraRelLoc);
-        FPCamera->SetFieldOfView(DefaultFPCameraFOV);
-    }
-
     if (TPCamera && FPCamera)
     {
         FPCamera->SetActive(bUseFPP);
@@ -2300,6 +2220,7 @@ void AHama::SprintActionPressed()
     if (!IsMovingForward()) return;
     if (!HamaComponent) return;
     if (ThrowableComponent && ThrowableComponent->IsThrowingInProcess()) return;
+    if (GobbleGumComponent && GobbleGumComponent->IsEatingGum()) return;
     if (bIsDead || IsDowned() || IsDrinkingPerk() || IsMeleeing()) return;
     if (IsSliding()) return;
     if (IsDiving()) return;
@@ -3006,6 +2927,7 @@ void AHama::MeleeActionPressed()
 {
     if (IsMeleeing() || IsDrinkingPerk() || IsDowned()) return;
     if (ThrowableComponent && ThrowableComponent->IsThrowingInProcess()) return;
+    if (GobbleGumComponent && GobbleGumComponent->IsEatingGum()) return;
 
     UAnimMontage* TargetMontage = GetActiveMeleeMontage();
     if (!TargetMontage) return;
@@ -3554,6 +3476,7 @@ void AHama::Input_ThrowGrenadePressed()
     if (IsMeleeing()) return;
     if (IsDiving()) return;
     if (IsDowned() || bIsDead) return;
+    if (GobbleGumComponent && GobbleGumComponent->IsEatingGum()) return;
     if (IsSprinting()) StopSprint();
        
     ThrowableComponent->StartGrenadeCharge();
@@ -3566,6 +3489,7 @@ void AHama::Input_ThrowGrenadeReleased()
     if (IsMeleeing()) return;
     if (IsDiving()) return;
     if (IsDowned() || bIsDead) return;
+    if (GobbleGumComponent && GobbleGumComponent->IsEatingGum()) return;
 
     ThrowableComponent->ReleaseGrenadeThrow();
 }
@@ -3578,6 +3502,7 @@ void AHama::Input_ThrowMonkeyPressed()
     if (IsMeleeing()) return;
     if (IsDiving()) return;
     if (IsDowned() || bIsDead) return;
+    if (GobbleGumComponent && GobbleGumComponent->IsEatingGum()) return;
     if (IsSprinting()) StopSprint();
     
     ThrowableComponent->StartMonkeyCharge();
@@ -3590,13 +3515,14 @@ void AHama::Input_ThrowMonkeyReleased()
     if (IsMeleeing()) return;
     if (IsDiving()) return;
     if (IsDowned() || bIsDead) return;
+    if (GobbleGumComponent && GobbleGumComponent->IsEatingGum()) return;
     
     ThrowableComponent->ReleaseMonkeyThrow();
 }
 
 bool AHama::SetCanInteract() const
 {
-   if(bIsDeathMachineActive || bIsDead || IsDowned() || IsDrinkingPerk() || IsMeleeing())
+   if(bIsDeathMachineActive || bIsDead || IsDowned() || IsDrinkingPerk() || IsMeleeing() || IsDiving())
    {
        return false;
    }

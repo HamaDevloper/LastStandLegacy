@@ -747,22 +747,7 @@ protected:
 
     void SetEagleEyeOutlineEnabled(bool bEnabled);
 
-    FVector DefaultFPCameraRelLoc = FVector::ZeroVector;
-    float DefaultFPCameraFOV = 90.0f;
-    float ADSAlpha = 0.0f;
-
-    UPROPERTY(EditDefaultsOnly, Category = "Camera|ADS")
-    float ADSInterpSpeed = 12.0f;
-
-    UPROPERTY(EditDefaultsOnly, Category = "Camera|ADS")
-    float DefaultADSFOV = 65.0f;
-
     void UpdateAimSnap(float DeltaTime);
-    void UpdateFPPADSCamera(float DeltaTime);
-    bool IsFPPADSActive() const;
-
-    UFUNCTION(BlueprintCallable, Category = "Camera|Settings")
-    void SetPlayerFOV(float NewFOV);
 
     UPROPERTY(Transient)
     TArray<FKey> CachedGamepadAimKeys;
