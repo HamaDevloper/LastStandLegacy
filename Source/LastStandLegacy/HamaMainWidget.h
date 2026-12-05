@@ -15,6 +15,7 @@ class UMaterialInstanceDynamic;
 class AHama;
 class AHamaPlayerState;
 class ALastStandLegacyGameState;
+class UBorder;
 
 UCLASS(Abstract, BlueprintType, Blueprintable)
 class LASTSTANDLEGACY_API UHamaMainWidget : public UCommonUserWidget
@@ -42,6 +43,9 @@ protected:
 
     UPROPERTY(meta = (BindWidget))
     TObjectPtr<UCommonTextBlock> Ammo;
+
+    UPROPERTY(meta = (BindWidget)) 
+    TObjectPtr<UBorder> InteractBorder;
 
     UPROPERTY(meta = (BindWidget))
     TObjectPtr<UCommonTextBlock> InteractText;

@@ -66,7 +66,7 @@ struct FWeaponData : public FTableRowBase
     TSubclassOf<UCameraShakeBase> FireCameraShake;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|AAA_Recoil")
-    UCurveFloat* RecoilPitchCurve;
+    TObjectPtr<UCurveFloat> RecoilPitchCurve = nullptr;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|AAA_Recoil")
     float RecoilRandomness = 0.2f;

@@ -4,6 +4,7 @@
 #include "LastStandLegacyGameState.h"
 #include "CommonTextBlock.h"
 #include "Components/Image.h"
+#include "Components/Border.h"
 #include "HamaPlayerState.h"
 #include "HealthComponent.h"
 #include "BaseWeapon.h"
@@ -356,6 +357,7 @@ void UHamaMainWidget::HandleInteractUpdate(const FText& Message)
     {
         if (InteractText->GetVisibility() != ESlateVisibility::Collapsed)
         {
+            InteractBorder->SetVisibility(ESlateVisibility::Collapsed);
             InteractText->SetVisibility(ESlateVisibility::Collapsed);
         }
     }
@@ -365,6 +367,7 @@ void UHamaMainWidget::HandleInteractUpdate(const FText& Message)
 
         if (InteractText->GetVisibility() != ESlateVisibility::HitTestInvisible)
         {
+            InteractBorder->SetVisibility(ESlateVisibility::HitTestInvisible);
             InteractText->SetVisibility(ESlateVisibility::HitTestInvisible);
         }
     }

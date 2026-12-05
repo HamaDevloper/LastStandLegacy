@@ -33,6 +33,7 @@ class URecoilComponent;
 class IInteractInterface;
 class AHamaPlayerController;
 class UGobbleGumComponent;
+class AStaticMeshActor;
 
 struct FInputActionValue;
 struct FInputActionInstance;
@@ -107,10 +108,10 @@ public:
     TObjectPtr<USphereComponent> InteractSphere;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Hama|Components")
-    TObjectPtr<UStaticMeshComponent> GrenadeHandMesh;
+    TObjectPtr<UStaticMeshComponent> GrenadeHandMesh = nullptr;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Hama|Components")
-    TObjectPtr<UStaticMeshComponent> MonkeyHandMesh;
+    TObjectPtr<UStaticMeshComponent> MonkeyHandMesh = nullptr;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|GobbleGum", meta = (AllowPrivateAccess = "true"))
     TObjectPtr<UGobbleGumComponent> GobbleGumComponent;
@@ -514,7 +515,7 @@ public:
         FName PendingPerkID;
 
         UPROPERTY()
-        TObjectPtr<AStaticMeshActor> CurrentSpawnedBottle;
+        TObjectPtr<AStaticMeshActor> CurrentSpawnedBottle = nullptr;
 
 public:
         UPROPERTY(Replicated)

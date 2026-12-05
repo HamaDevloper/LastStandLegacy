@@ -21,16 +21,16 @@ public:
 
 protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
-    TObjectPtr<USphereComponent> CollisionComp;
+    TObjectPtr<USphereComponent> CollisionComp = nullptr;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
-    TObjectPtr<UStaticMeshComponent> MeshComp;
+    TObjectPtr<UStaticMeshComponent> MeshComp = nullptr;
 
     UPROPERTY(EditDefaultsOnly, Category = "GrenadeAmmo|Audio")
-    TObjectPtr<USoundBase> PurchaseSound;
+    TObjectPtr<USoundBase> PurchaseSound = nullptr;
 
     UPROPERTY(EditDefaultsOnly, Category = "GrenadeAmmo|Audio")
-    TObjectPtr<USoundBase> RejectSound;
+    TObjectPtr<USoundBase> RejectSound = nullptr;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "GrenadeAmmo|Settings")
     int32 GrenadeCost = 500;

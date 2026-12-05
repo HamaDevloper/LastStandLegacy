@@ -28,6 +28,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "GobbleGumComponent.h"
 #include "TaskComponent.h"
+#include "Engine/StaticMeshActor.h"
 #include "DrawDebugHelpers.h"
 
 // -----------------------------------------------------------------------------
