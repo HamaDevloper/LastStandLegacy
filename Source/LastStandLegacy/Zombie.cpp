@@ -55,13 +55,16 @@ void AZombie::PossessedBy(AController* NewController)
 {
     Super::PossessedBy(NewController);
     CachedAIController = Cast<AAIController>(NewController);
+    if (PoolState != EZombiePoolState::Alive)
+    {
+        SetAIControllerTickEnabled(false);
+    }
 }
 
 void AZombie::BeginPlay()
 {
     Super::BeginPlay();
 
-    // چاککردنی Bug 2: هەژمارکردنی مەوداکان دوای خوێندنەوەی بەهاکانی Blueprint
     AttackDistanceSq = FMath::Square(AttackDistance);
     AttackTriggerDistanceSq = FMath::Square(AttackTriggerDistance);
 
@@ -105,23 +108,18 @@ void AZombie::BeginPlay()
 
     if (USkeletalMeshComponent* MeshComp = GetMesh())
     {
-        CachedMeshRelativeLocation = MeshComp->GetRelativeLocation();
-        CachedMeshRelativeRotation = MeshComp->GetRelativeRotation();
-        CachedMeshCollisionProfile = MeshComp->GetCollisionProfileName();
-        CachedMeshObjectType = MeshComp->GetCollisionObjectType();
-        CachedMeshCollisionResponses = MeshComp->GetCollisionResponseToChannels();
-
-        // زۆمبی زیندوو تەنها QueryOnly بەکاردەهێنێت بۆ فیشەک، نەک Physics
-        CachedMeshCollisionEnabled = ECollisionEnabled::QueryOnly;
+        EnsureCachedMeshDefaults();
 
         MeshComp->bUpdateJointsFromAnimation = false;
         MeshComp->bMultiBodyOverlap = false;
+        MeshComp->bPerBoneMotionBlur = false;
+        MeshComp->SetNotifyRigidBodyCollision(false);
         MeshComp->SetGenerateOverlapEvents(false);
 
         if (!IsRunningDedicatedServer())
         {
             MeshComp->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
-            MeshComp->bEnableUpdateRateOptimizations = true;
+            MeshComp->bEnableUpdateRateOptimizations = false;
             MeshComp->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickMontagesWhenNotRendered;
             MeshComp->bCastFarShadow = false;
         }
@@ -162,6 +160,7 @@ void AZombie::EndPlay(const EEndPlayReason::Type EndPlayReason)
         World->GetTimerManager().ClearTimer(TimerHandle_ReturnToPool);
         World->GetTimerManager().ClearTimer(TimerHandle_RevealMesh);
         World->GetTimerManager().ClearTimer(TimerHandle_Dormant);
+        World->GetTimerManager().ClearTimer(TimerHandle_FreezeDeathPose);
     }
 
     if (bRegisteredWithDirector && CachedDirector)
@@ -187,6 +186,7 @@ void AZombie::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeP
     DOREPLIFETIME_WITH_PARAMS_FAST(AZombie, SelectedAttackMontageIndex, Params);
     DOREPLIFETIME_WITH_PARAMS_FAST(AZombie, RepAttackPlayRateByte, Params);
     DOREPLIFETIME_WITH_PARAMS_FAST(AZombie, StunPlayCount, Params);
+    DOREPLIFETIME_WITH_PARAMS_FAST(AZombie, SelectedDeathMontageIndex, Params);
 }
 
 void AZombie::ApplyServerLOD(uint8 Tier)
@@ -194,9 +194,8 @@ void AZombie::ApplyServerLOD(uint8 Tier)
     if (Tier == ServerLODTier || !CachedMovement) return;
     ServerLODTier = Tier;
 
-    // ٢٠ هێرتز بۆ Tier 0 (کەمتر لە ١٢ مەتر) تا سوڕانەوە و جووڵە لە نزیک یاریزانەکە زۆر نەرم بێت
-    static constexpr float NetFreq[] = { 20.f, 10.f, 4.f };
-    static constexpr float MoveTickInt[] = { 0.f, 0.033f, 0.08f };
+    static constexpr float NetFreq[] = { 30.f, 15.f, 6.f };
+    static constexpr float MoveTickInt[] = { 0.f, 0.f, 0.025f };
 
     SetNetUpdateFrequency(NetFreq[Tier]);
     CachedMovement->SetComponentTickInterval(MoveTickInt[Tier]);
@@ -226,6 +225,7 @@ void AZombie::InitializeForPool()
 
     GetWorldTimerManager().ClearTimer(TimerHandle_RevealMesh);
     GetWorldTimerManager().ClearTimer(TimerHandle_Dormant);
+    GetWorldTimerManager().ClearTimer(TimerHandle_FreezeDeathPose);
 
     bIsDead = true;
     bIsAttacking = false;
@@ -247,6 +247,7 @@ void AZombie::InitializeForPool()
     {
         CachedAIController->StopMovement();
         CachedAIController->ClearFocus(EAIFocusPriority::Gameplay);
+        SetAIControllerTickEnabled(false);
     }
 
     if (CachedMovement)
@@ -285,8 +286,10 @@ void AZombie::ActivateFromPool(const FVector& SpawnLocation, const FRotator& Spa
     GetWorldTimerManager().ClearTimer(TimerHandle_ReturnToPool);
     GetWorldTimerManager().ClearTimer(TimerHandle_RevealMesh);
     GetWorldTimerManager().ClearTimer(TimerHandle_Dormant);
+    GetWorldTimerManager().ClearTimer(TimerHandle_FreezeDeathPose);
 
     SetNetDormancy(DORM_Awake);
+    SetAIControllerTickEnabled(true);
 
     bIsDead = false;
     bIsAttacking = false;
@@ -394,13 +397,13 @@ void AZombie::GoDormant()
 
 void AZombie::OnRep_PoolState()
 {
-    bIsDead = (PoolState != EZombiePoolState::Alive);
-    ApplyStateVisualsAndPhysics(PoolState);
-
     if (!CachedDirector && GetWorld())
     {
         CachedDirector = GetWorld()->GetSubsystem<UZombieDirectorSubsystem>();
     }
+
+    bIsDead = (PoolState != EZombiePoolState::Alive);
+    ApplyStateVisualsAndPhysics(PoolState);
 
     if (CachedDirector)
     {
@@ -419,12 +422,14 @@ void AZombie::OnRep_PoolState()
 
 void AZombie::ApplyStateVisualsAndPhysics(EZombiePoolState NewState)
 {
+    EnsureCachedMeshDefaults();
     UCapsuleComponent* Capsule = GetCapsuleComponent();
     USkeletalMeshComponent* CharacterMesh = GetMesh();
 
     if (UWorld* World = GetWorld())
     {
         World->GetTimerManager().ClearTimer(TimerHandle_RevealMesh);
+        World->GetTimerManager().ClearTimer(TimerHandle_FreezeDeathPose);
     }
 
     if (NewState == EZombiePoolState::Pooled)
@@ -443,6 +448,8 @@ void AZombie::ApplyStateVisualsAndPhysics(EZombiePoolState NewState)
 
         if (CharacterMesh)
         {
+            CharacterMesh->bPauseAnims = true;
+
             if (UAnimInstance* AnimInst = CharacterMesh->GetAnimInstance())
             {
                 AnimInst->StopAllMontages(0.f);
@@ -483,6 +490,8 @@ void AZombie::ApplyStateVisualsAndPhysics(EZombiePoolState NewState)
 
         if (CharacterMesh)
         {
+            CharacterMesh->bPauseAnims = false;
+
             if (UAnimInstance* AnimInst = CharacterMesh->GetAnimInstance())
             {
                 AnimInst->StopAllMontages(0.f);
@@ -551,19 +560,42 @@ void AZombie::ApplyStateVisualsAndPhysics(EZombiePoolState NewState)
 
         if (CharacterMesh)
         {
-            if (!IsRunningDedicatedServer())
+            CharacterMesh->SetSimulatePhysics(false);
+            CharacterMesh->ResetAllBodiesSimulatePhysics();
+            CharacterMesh->PutAllRigidBodiesToSleep();
+            CharacterMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+            if (!IsRunningDedicatedServer() && !DeathMontages.IsEmpty())
             {
-                CharacterMesh->SetComponentTickEnabled(true);
-                CharacterMesh->SetHiddenInGame(false);
-                CharacterMesh->SetCollisionProfileName(TEXT("Ragdoll"));
-                CharacterMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-                CharacterMesh->SetSimulatePhysics(true);
+                const int32 MontageIdx = DeathMontages.IsValidIndex(SelectedDeathMontageIndex) ? SelectedDeathMontageIndex : 0;
+                if (UAnimMontage* DeathMontage = DeathMontages[MontageIdx])
+                {
+                    CharacterMesh->SetHiddenInGame(false);
+                    CharacterMesh->bPauseAnims = false;
+                    CharacterMesh->SetComponentTickEnabled(true);
+
+                    if (UAnimInstance* AnimInst = CharacterMesh->GetAnimInstance())
+                    {
+                        const float Duration = AnimInst->Montage_Play(DeathMontage, 1.0f);
+                        const float FreezeTime = (Duration > 0.15f) ? (Duration - 0.08f) : 1.0f;
+                        if (UWorld* World = GetWorld())
+                        {
+                            World->GetTimerManager().SetTimer(
+                                TimerHandle_FreezeDeathPose,
+                                this,
+                                &AZombie::FreezeDeathPose,
+                                FreezeTime,
+                                false
+                            );
+                        }
+                        return;
+                    }
+                }
             }
-            else
-            {
-                CharacterMesh->SetComponentTickEnabled(false);
-                CharacterMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-            }
+
+            CharacterMesh->bPauseAnims = true;
+            CharacterMesh->SetComponentTickEnabled(false);
+            CharacterMesh->SetHiddenInGame(true);
         }
     }
 }
@@ -984,6 +1016,22 @@ void AZombie::Die(AController* KillerController)
     PoolState = EZombiePoolState::Dead;
     MARK_PROPERTY_DIRTY_FROM_NAME(AZombie, PoolState, this);
 
+    float ReturnDelay = 2.0f;
+    if (!DeathMontages.IsEmpty())
+    {
+        SelectedDeathMontageIndex = static_cast<uint8>(FMath::RandRange(0, DeathMontages.Num() - 1));
+        if (UAnimMontage* ChosenDeath = DeathMontages[SelectedDeathMontageIndex])
+        {
+            ReturnDelay = FMath::Max(2.0f, ChosenDeath->GetPlayLength() + 0.4f);
+        }
+    }
+    else
+    {
+        SelectedDeathMontageIndex = 255;
+        ReturnDelay = 0.05f;
+    }
+    MARK_PROPERTY_DIRTY_FROM_NAME(AZombie, SelectedDeathMontageIndex, this);
+
     CurrentTarget = nullptr;
 
     if (bRegisteredWithDirector && CachedDirector)
@@ -996,6 +1044,7 @@ void AZombie::Die(AController* KillerController)
     {
         CachedAIController->StopMovement();
         CachedAIController->ClearFocus(EAIFocusPriority::Gameplay);
+        SetAIControllerTickEnabled(false);
     }
 
     if (CachedMovement)
@@ -1013,7 +1062,7 @@ void AZombie::Die(AController* KillerController)
 
     ForceNetUpdate();
 
-    GetWorldTimerManager().SetTimer(TimerHandle_ReturnToPool, this, &AZombie::ReturnToPool, 2.0f, false);
+    GetWorldTimerManager().SetTimer(TimerHandle_ReturnToPool, this, &AZombie::ReturnToPool, ReturnDelay, false);
 }
 
 void AZombie::RelocateTo(const FVector& NewLocation, const FRotator& NewRotation)
@@ -1142,6 +1191,49 @@ void AZombie::ApplyElectricStun()
     StunPlayCount++;
     MARK_PROPERTY_DIRTY_FROM_NAME(AZombie, StunPlayCount, this);
     ForceNetUpdate();
+}
+
+void AZombie::FreezeDeathPose()
+{
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().ClearTimer(TimerHandle_FreezeDeathPose);
+    }
+
+    if (PoolState != EZombiePoolState::Dead || IsRunningDedicatedServer()) return;
+
+    if (USkeletalMeshComponent* CharacterMesh = GetMesh())
+    {
+        CharacterMesh->bPauseAnims = true;
+        CharacterMesh->SetComponentTickEnabled(false);
+    }
+}
+
+void AZombie::EnsureCachedMeshDefaults()
+{
+    if (bHasCachedMeshDefaults) return;
+
+    if (USkeletalMeshComponent* MeshComp = GetMesh())
+    {
+        CachedMeshRelativeLocation = MeshComp->GetRelativeLocation();
+        CachedMeshRelativeRotation = MeshComp->GetRelativeRotation();
+        CachedMeshCollisionProfile = MeshComp->GetCollisionProfileName();
+        CachedMeshObjectType = MeshComp->GetCollisionObjectType();
+        CachedMeshCollisionResponses = MeshComp->GetCollisionResponseToChannels();
+        CachedMeshCollisionEnabled = ECollisionEnabled::QueryOnly;
+        bHasCachedMeshDefaults = true;
+    }
+}
+
+void AZombie::SetAIControllerTickEnabled(bool bEnabled)
+{
+    if (!CachedAIController) return;
+
+    CachedAIController->SetActorTickEnabled(bEnabled);
+    if (UPathFollowingComponent* PFC = CachedAIController->GetPathFollowingComponent())
+    {
+        PFC->SetComponentTickEnabled(bEnabled);
+    }
 }
 
 void AZombie::OnRep_StunCount()

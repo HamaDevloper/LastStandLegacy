@@ -19,7 +19,7 @@ enum class EZombiePoolState : uint8
 {
     Pooled UMETA(DisplayName = "In Pool (Inactive)"),
     Alive  UMETA(DisplayName = "Alive (Active)"),
-    Dead   UMETA(DisplayName = "Dead (Ragdoll)")
+    Dead   UMETA(DisplayName = "Dead (Death Animation)")
 };
 
 UCLASS()
@@ -66,6 +66,7 @@ public:
 
     void ApplyServerLOD(uint8 Tier);
     void Die(AController* KillerController);
+    void FreezeDeathPose();
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Zombie|Combat")
     float AttackTriggerDistance = 110.f; // مەودای دەستپێکردنی مۆنتاژ (کورتتر لە AttackDistance)
@@ -98,6 +99,8 @@ protected:
     void ApplySelectedMesh();
     void ApplyStateVisualsAndPhysics(EZombiePoolState NewState);
     void FinalizePoolActivationVisuals();
+    void EnsureCachedMeshDefaults();
+    void SetAIControllerTickEnabled(bool bEnabled);
 
     UFUNCTION()
     void OnAttackMontageEnded(UAnimMontage* Montage, bool bInterrupted);
@@ -131,6 +134,12 @@ protected:
     // --- ڕێکخستنی کات و خێرایی هێرش بەپێی ڕاوەند ---
     UPROPERTY(EditDefaultsOnly, Category = "Zombie|Combat")
     TArray<TObjectPtr<UAnimMontage>> AttackMontages;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Zombie|Combat")
+    TArray<TObjectPtr<UAnimMontage>> DeathMontages;
+
+    UPROPERTY(Replicated)
+    uint8 SelectedDeathMontageIndex = 255;
 
     UPROPERTY(EditDefaultsOnly, Category = "Zombie|Combat")
     float Round1AttackCooldown = 2.2f;
@@ -203,9 +212,12 @@ private:
     ECollisionEnabled::Type CachedMeshCollisionEnabled = ECollisionEnabled::QueryOnly;
     ECollisionEnabled::Type CachedCapsuleCollisionEnabled = ECollisionEnabled::QueryAndPhysics;
 
+    bool bHasCachedMeshDefaults = false;
+
     FTimerHandle TimerHandle_ReturnToPool;
     FTimerHandle TimerHandle_RevealMesh;
     FTimerHandle TimerHandle_Dormant;
+    FTimerHandle TimerHandle_FreezeDeathPose;
 
     void GoDormant();
 

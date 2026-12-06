@@ -397,7 +397,7 @@ void UZombieDirectorSubsystem::Tick(float DeltaTime)
     const double DynamicTimeBudget = FMath::Clamp(DeltaTime * 0.06f, 0.0004f, 0.0020f);
     const double StartTime = FPlatformTime::Seconds();
 
-    const int32 MaxRepathRequestsThisFrame = FMath::Clamp(ZombieCount / 4, 4, 8);
+    const int32 MaxRepathRequestsThisFrame = FMath::Clamp(ZombieCount / 10, 2, 4);
     int32 CurrentRepathCount = 0;
     bool bRelocatedThisFrame = false; // چاککردنی Opt 2: تەنها ١ گواستنەوە لە هەر فڕەیمێکدا
 
@@ -588,21 +588,21 @@ void UZombieDirectorSubsystem::Tick(float DeltaTime)
             }
 
             // چاککردنی Bug 4: دیاریکردنی Tier بەپێی نزیکترین یاریزان نەک مەیموونەکە
-            const uint8 Tier = (NearestPlayerDistSq < 1440000.f) ? 0 : (NearestPlayerDistSq < 6250000.f ? 1 : 2);
+            const uint8 Tier = (NearestPlayerDistSq < 3240000.f) ? 0 : (NearestPlayerDistSq < 9000000.f ? 1 : 2);
             Zombie->ApplyServerLOD(Tier);
 
             const float MinRepathInterval =
-                (ClosestDistanceSq < 360000.f) ? 0.25f :
-                (ClosestDistanceSq < 2250000.f) ? 0.45f : 0.85f;
+                (ClosestDistanceSq < 360000.f) ? 0.40f :
+                (ClosestDistanceSq < 2250000.f) ? 0.65f : 1.10f;
 
-            float DynamicMovedThresholdSq = 140.f * 140.f;
+            float DynamicMovedThresholdSq = 150.f * 150.f;
             if (ClosestDistanceSq < 360000.f)
             {
-                DynamicMovedThresholdSq = 55.f * 55.f;
+                DynamicMovedThresholdSq = 70.f * 70.f;
             }
             else if (ClosestDistanceSq < 1440000.f)
             {
-                DynamicMovedThresholdSq = 90.f * 90.f;
+                DynamicMovedThresholdSq = 100.f * 100.f;
             }
 
             const float TargetMovedDistSq = FVector::DistSquared(Zombie->LastTargetLocation, FinalTargetLoc);
@@ -657,8 +657,8 @@ void UZombieDirectorSubsystem::Tick(float DeltaTime)
                 }
                 else
                 {
-                    const float NextDelay = bIsAIIdle ? FMath::Max(MinRepathInterval, 0.3f) : MinRepathInterval;
-                    Zombie->NextRepathAllowedTime = CurrentTime + NextDelay;
+                    const float NextDelay = bIsAIIdle ? FMath::Max(MinRepathInterval, 0.35f) : MinRepathInterval;
+                    Zombie->NextRepathAllowedTime = CurrentTime + NextDelay + FMath::RandRange(0.0f, 0.08f);
                 }
 
                 Zombie->CurrentTarget = FinalTargetActor;
