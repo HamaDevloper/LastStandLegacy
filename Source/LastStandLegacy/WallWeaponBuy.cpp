@@ -195,39 +195,73 @@ FText AWallWeaponBuy::GetInteractMessage(AHama* InteractingPlayer)
         return FText::GetEmpty();
     }
 
-    if (InteractingPlayer->IsWeaponCurrentlyUpgrading(WeaponClass))
-    {
-        return LOCTEXT("WeaponUpgrading", "Weapon Upgrading in Pack-a-Punch...");
-    }
+    const bool bIsUpgrading = InteractingPlayer->IsWeaponCurrentlyUpgrading(WeaponClass);
+    ABaseWeapon* OwnedWeapon = !bIsUpgrading ? InteractingPlayer->GetWeaponOrUpgradedInstance(WeaponClass) : nullptr;
 
-    ABaseWeapon* OwnedWeapon = InteractingPlayer->GetWeaponOrUpgradedInstance(WeaponClass);
     if (OwnedWeapon && !OwnedWeapon->NeedsAmmo())
     {
         return FText::GetEmpty();
     }
 
-    const int32 Cost = GetCurrentPrice(InteractingPlayer);
+    if (!CachedPC.IsValid())
+    {
+        CachedPC = Cast<AHamaPlayerController>(InteractingPlayer->GetController());
+    }
 
-    if (OwnedWeapon)
+    AHamaPlayerController* PC = CachedPC.Get();
+    const EInputDeviceBrand CurrentBrand = PC ? PC->CurrentInputBrand : EInputDeviceBrand::KeyboardMouse;
+    const bool bOwnsWeapon = (OwnedWeapon != nullptr);
+    const int32 Cost = !bIsUpgrading ? GetCurrentPrice(InteractingPlayer) : 0;
+
+    if (bHasCachedMessage &&
+        bCachedIsUpgrading == bIsUpgrading &&
+        bCachedOwnsWeapon == bOwnsWeapon &&
+        CachedCost == Cost &&
+        CachedInputBrand == CurrentBrand)
+    {
+        return CachedInteractMessage;
+    }
+
+    bCachedIsUpgrading = bIsUpgrading;
+    bCachedOwnsWeapon = bOwnsWeapon;
+    CachedCost = Cost;
+    CachedInputBrand = CurrentBrand;
+    bHasCachedMessage = true;
+
+    if (bIsUpgrading)
+    {
+        CachedInteractMessage = LOCTEXT("WeaponUpgrading", "Weapon Upgrading in Pack-a-Punch...");
+        return CachedInteractMessage;
+    }
+
+    FFormatNamedArguments Args;
+    Args.Add(TEXT("Key"), PC ? PC->GetInteractKeyText() : FText::FromString(TEXT("F")));
+
+    if (bOwnsWeapon)
     {
         if (Cost <= 0)
         {
-            return LOCTEXT("BuyAmmoFree", "Hold [F] to Buy Ammo [FREE]");
+            CachedInteractMessage = FText::Format(LOCTEXT("BuyAmmoFree", "Hold [{Key}] to Buy Ammo [FREE]"), Args);
         }
-
-        FFormatNamedArguments Args;
-        Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(Cost)));
-        return FText::Format(LOCTEXT("BuyAmmoWithCost", "Hold [F] to Buy Ammo [Cost: {Cost}]"), Args);
+        else
+        {
+            Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(Cost)));
+            CachedInteractMessage = FText::Format(LOCTEXT("BuyAmmoWithCost", "Hold [{Key}] to Buy Ammo [Cost: {Cost}]"), Args);
+        }
+        return CachedInteractMessage;
     }
 
     if (Cost <= 0)
     {
-        return LOCTEXT("BuyWeaponFree", "Hold [F] to Buy Weapon [FREE]");
+        CachedInteractMessage = FText::Format(LOCTEXT("BuyWeaponFree", "Hold [{Key}] to Buy Weapon [FREE]"), Args);
+    }
+    else
+    {
+        Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(Cost)));
+        CachedInteractMessage = FText::Format(LOCTEXT("BuyWeaponWithCost", "Hold [{Key}] to Buy Weapon [Cost: {Cost}]"), Args);
     }
 
-    FFormatNamedArguments Args;
-    Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(Cost)));
-    return FText::Format(LOCTEXT("BuyWeaponWithCost", "Hold [F] to Buy Weapon [Cost: {Cost}]"), Args);
+    return CachedInteractMessage;
 }
 
 #undef LOCTEXT_NAMESPACE

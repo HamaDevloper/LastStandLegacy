@@ -12,6 +12,7 @@ ABasePowerSwitch::ABasePowerSwitch()
     PrimaryActorTick.bCanEverTick = false;
     PrimaryActorTick.bStartWithTickEnabled = false;
     bReplicates = true;
+    SetReplicatingMovement(false);
 
     NetDormancy = DORM_DormantAll;
 
@@ -22,12 +23,14 @@ ABasePowerSwitch::ABasePowerSwitch()
     SwitchFrameMesh->SetMobility(EComponentMobility::Static);
     SwitchFrameMesh->SetCollisionProfileName(TEXT("BlockAll"));
     SwitchFrameMesh->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+    SwitchFrameMesh->SetGenerateOverlapEvents(true);
     SwitchFrameMesh->PrimaryComponentTick.bCanEverTick = false;
     RootComponent = SwitchFrameMesh;
 
     SwitchLeverMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("SwitchLeverMesh"));
     SwitchLeverMesh->SetupAttachment(SwitchFrameMesh);
     SwitchLeverMesh->SetCollisionProfileName(TEXT("NoCollision"));
+    SwitchLeverMesh->SetGenerateOverlapEvents(false);
     SwitchLeverMesh->SetMobility(EComponentMobility::Movable);
     SwitchLeverMesh->PrimaryComponentTick.bCanEverTick = false;
 }
@@ -46,6 +49,12 @@ void ABasePowerSwitch::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 
 bool ABasePowerSwitch::CanInteract(AHama* InteractingPlayer)
 {
+    if (GEngine)
+    {
+        GEngine->AddOnScreenDebugMessage(100, 0.2f, FColor::Red,
+            FString::Printf(TEXT("[PowerSwitch] CanInteract! SwitchedOn=%d"), bIsSwitchedOn));
+    }
+
     if (!IsValid(InteractingPlayer) || bIsSwitchedOn) return false;
     if (!InteractingPlayer->SetCanInteract()) return false;
 
@@ -100,18 +109,59 @@ void ABasePowerSwitch::Interact(AHama* InteractingPlayer)
 
 FText ABasePowerSwitch::GetInteractMessage(AHama* InteractingPlayer)
 {
-    if (bIsSwitchedOn)
+    if (GEngine)
+    {
+        GEngine->AddOnScreenDebugMessage(101, 0.2f, FColor::Yellow,
+            FString::Printf(TEXT("[PowerSwitch] Called! SwitchedOn=%d | PlayerValid=%d"), bIsSwitchedOn, IsValid(InteractingPlayer)));
+    }
+
+    if (bIsSwitchedOn || !IsValid(InteractingPlayer))
     {
         return FText::GetEmpty();
     }
 
-    return LOCTEXT("PowerSwitchTurnOn", "Press [F] to Turn On Power");
+    if (!CachedPC.IsValid())
+    {
+        CachedPC = Cast<AHamaPlayerController>(InteractingPlayer->GetController());
+    }
+
+    AHamaPlayerController* PC = CachedPC.Get();
+    const EInputDeviceBrand CurrentBrand = PC ? PC->CurrentInputBrand : EInputDeviceBrand::KeyboardMouse;
+
+    if (bHasCachedMessage && CachedInputBrand == CurrentBrand)
+    {
+        if (GEngine)
+        {
+            GEngine->AddOnScreenDebugMessage(102, 0.2f, FColor::Cyan,
+                FString::Printf(TEXT("[PowerSwitch] Cache Hit: %s"), *CachedInteractMessage.ToString()));
+        }
+        return CachedInteractMessage;
+    }
+
+    CachedInputBrand = CurrentBrand;
+    bHasCachedMessage = true;
+
+    FFormatNamedArguments Args;
+    Args.Add(TEXT("Key"), PC ? PC->GetInteractKeyText() : FText::FromString(TEXT("F")));
+
+    CachedInteractMessage = FText::Format(LOCTEXT("PowerSwitchTurnOn", "Press [{Key}] to Turn On Power"), Args);
+
+    if (GEngine)
+    {
+        GEngine->AddOnScreenDebugMessage(103, 2.0f, FColor::Green,
+            FString::Printf(TEXT("[PowerSwitch] Built New: %s | PC=%s"), *CachedInteractMessage.ToString(), *GetNameSafe(PC)));
+    }
+
+    return CachedInteractMessage;
 }
 
 void ABasePowerSwitch::OnRep_IsSwitchedOn()
 {
     if (bIsSwitchedOn)
     {
+
+        CachedInteractMessage = FText::GetEmpty();
+
         if (SwitchLeverMesh)
         {
             SwitchLeverMesh->SetRelativeRotation(FRotator(-80.0f, 0.0f, 0.0f));

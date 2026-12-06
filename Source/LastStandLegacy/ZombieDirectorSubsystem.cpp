@@ -203,7 +203,6 @@ void UZombieDirectorSubsystem::InitializeZombiePool(TSubclassOf<AZombie> InZombi
     UWorld* World = GetWorld();
     if (!World || World->GetNetMode() == NM_Client || !InZombieClass) return;
 
-    // چاککردنی Opt 3: Preload کردنی هەموو مێشەکانی زۆمبی لە سەرەتاوە تا کاتی سپاون دیار نەبن
     if (const AZombie* DefaultZombie = InZombieClass->GetDefaultObject<AZombie>())
     {
         FStreamableManager& Streamable = UAssetManager::GetStreamableManager();
@@ -322,7 +321,6 @@ void UZombieDirectorSubsystem::ExecuteElectricCherryBlast(AActor* InstigatorPawn
 
 void UZombieDirectorSubsystem::Tick(float DeltaTime)
 {
-    return;
     Super::Tick(DeltaTime);
 
     UWorld* World = GetWorld();
@@ -399,7 +397,7 @@ void UZombieDirectorSubsystem::Tick(float DeltaTime)
 
     const int32 MaxRepathRequestsThisFrame = FMath::Clamp(ZombieCount / 10, 2, 4);
     int32 CurrentRepathCount = 0;
-    bool bRelocatedThisFrame = false; // چاککردنی Opt 2: تەنها ١ گواستنەوە لە هەر فڕەیمێکدا
+    bool bRelocationAttemptedThisFrame = false; // چاککردنی Opt 2: تەنها ١ هەوڵی گواستنەوە لە هەر فڕەیمێکدا
 
     int32 i = CurrentZombieIndex;
     for (; i < ZombieCount; ++i)
@@ -419,7 +417,7 @@ void UZombieDirectorSubsystem::Tick(float DeltaTime)
 
         const FVector ZombieLoc = Zombie->GetActorLocation();
 
-        // چاککردنی Bug 4: دۆزینەوەی مەودای نزیکترین یاریزان بە سەربەخۆیی بۆ LOD و Recycle
+        // دۆزینەوەی مەودای نزیکترین یاریزان بە سەربەخۆیی بۆ LOD و Recycle
         float NearestPlayerDistSq = UE_BIG_NUMBER;
         for (const FCachedTargetInfo& Info : CachedPlayerLocations)
         {
@@ -517,17 +515,17 @@ void UZombieDirectorSubsystem::Tick(float DeltaTime)
         {
             // ١. گواستنەوەی زۆمبی زۆر دوور بەپێی NearestPlayerDistSq و سنووری ١ جار لە فڕەیمێکدا
             constexpr float RecycleDistSq = 3500.f * 3500.f;
-            if (!bRelocatedThisFrame && !bIsTargetAttractor && NearestPlayerDistSq > RecycleDistSq && CurrentTime >= Zombie->NextRecycleCheckTime)
+            if (!bRelocationAttemptedThisFrame && !bIsTargetAttractor && NearestPlayerDistSq > RecycleDistSq && CurrentTime >= Zombie->NextRecycleCheckTime)
             {
                 Zombie->NextRecycleCheckTime = CurrentTime + 1.5f;
 
                 if ((CurrentTime - Zombie->LastSpawnOrRelocateTime) > 6.0f &&
                     !IsLocationVisibleToAnyPlayer(ZombieLoc, 5000.f * 5000.f))
                 {
+                    bRelocationAttemptedThisFrame = true;
                     if (AActor* NewSP = PickWeightedSpawnPoint(600.f, 2800.f, true))
                     {
                         Zombie->RelocateTo(NewSP->GetActorLocation(), NewSP->GetActorRotation());
-                        bRelocatedThisFrame = true;
                         continue;
                     }
                 }
@@ -535,14 +533,28 @@ void UZombieDirectorSubsystem::Tick(float DeltaTime)
 
             const EPathFollowingStatus::Type MoveStatus = AICon->GetMoveStatus();
             const float CurrentSpeedSq = Zombie->GetVelocity().SizeSquared2D();
-            const bool bIsBlocked = (MoveStatus == EPathFollowingStatus::Moving) && (CurrentSpeedSq < 900.f);
+
+            // دڵنیابوون لە گیرخواردنی بەردەوام نەک تەنها یەک فڕەیم
+            const bool bLowSpeed = (MoveStatus == EPathFollowingStatus::Moving) && (CurrentSpeedSq < 900.f);
+            if (bLowSpeed)
+            {
+                if (Zombie->BlockedSinceTime < 0.f)
+                {
+                    Zombie->BlockedSinceTime = CurrentTime;
+                }
+            }
+            else
+            {
+                Zombie->BlockedSinceTime = -1.f;
+            }
+            const bool bIsBlocked = bLowSpeed && ((CurrentTime - Zombie->BlockedSinceTime) > 0.75f);
             const bool bIsAIIdle = (MoveStatus == EPathFollowingStatus::Idle);
 
             // ٢. ڕێکخستنی سوڕانەوە
             const float DirectFaceDistSq = FMath::Max(Zombie->AttackTriggerDistanceSq * 2.25f, 122500.f);
             const bool bUseDirectFocusRotation = !bIsBlocked && (ClosestDistanceSq <= DirectFaceDistSq || bIsAIIdle || CurrentSpeedSq < 400.f);
 
-            if (ClosestDistanceSq < 640000.f && !bIsBlocked)
+            if (ClosestDistanceSq < 90000.f && !bIsBlocked)
             {
                 if (AICon->GetFocusActor() != FinalTargetActor)
                 {
@@ -556,8 +568,11 @@ void UZombieDirectorSubsystem::Tick(float DeltaTime)
 
             if (UCharacterMovementComponent* MoveComp = Zombie->GetCharacterMovement())
             {
-                MoveComp->bOrientRotationToMovement = !bUseDirectFocusRotation;
-                MoveComp->bUseControllerDesiredRotation = bUseDirectFocusRotation;
+                if (MoveComp->bOrientRotationToMovement == bUseDirectFocusRotation)
+                {
+                    MoveComp->bOrientRotationToMovement = !bUseDirectFocusRotation;
+                    MoveComp->bUseControllerDesiredRotation = bUseDirectFocusRotation;
+                }
             }
 
             // ٣. ئەگەر ئامانجەکە مەیموون بوو یان گەیشتە مەودای هێرشکردن
@@ -587,7 +602,7 @@ void UZombieDirectorSubsystem::Tick(float DeltaTime)
                 continue;
             }
 
-            // چاککردنی Bug 4: دیاریکردنی Tier بەپێی نزیکترین یاریزان نەک مەیموونەکە
+            // دیاریکردنی Tier بەپێی نزیکترین یاریزان
             const uint8 Tier = (NearestPlayerDistSq < 3240000.f) ? 0 : (NearestPlayerDistSq < 9000000.f ? 1 : 2);
             Zombie->ApplyServerLOD(Tier);
 
@@ -607,6 +622,7 @@ void UZombieDirectorSubsystem::Tick(float DeltaTime)
 
             const float TargetMovedDistSq = FVector::DistSquared(Zombie->LastTargetLocation, FinalTargetLoc);
             const bool bTargetChanged = (Zombie->CurrentTarget != FinalTargetActor);
+            const bool bPrevTargetInvalid = !IsValid(Zombie->CurrentTarget);
             const bool bThrottleOpen = (CurrentTime >= Zombie->NextRepathAllowedTime);
 
             if (bIsTargetAttractor && bIsBlocked && ClosestDistanceSq <= FMath::Square(220.f))
@@ -617,18 +633,14 @@ void UZombieDirectorSubsystem::Tick(float DeltaTime)
                 continue;
             }
 
-            const bool bShouldRepath = bTargetChanged ||
+            const bool bShouldRepath =
+                (bTargetChanged && (bPrevTargetInvalid || bThrottleOpen)) ||
                 (bThrottleOpen && (bIsBlocked ||
                     TargetMovedDistSq > DynamicMovedThresholdSq ||
                     (bIsAIIdle && CurrentTime >= Zombie->NextForceRepathTime)));
 
-            if (bShouldRepath)
+            if (bShouldRepath && CurrentRepathCount < MaxRepathRequestsThisFrame)
             {
-                if (CurrentRepathCount >= MaxRepathRequestsThisFrame)
-                {
-                    break;
-                }
-
                 FVector MoveGoalLoc = FinalTargetLoc;
 
                 if (bIsBlocked && !bTargetChanged && ClosestDistanceSq > Zombie->AttackTriggerDistanceSq)
@@ -653,6 +665,7 @@ void UZombieDirectorSubsystem::Tick(float DeltaTime)
                         MoveGoalLoc = CandidateA;
                     }
 
+                    Zombie->BlockedSinceTime = CurrentTime;
                     Zombie->NextRepathAllowedTime = CurrentTime + 0.55f;
                 }
                 else
@@ -672,7 +685,7 @@ void UZombieDirectorSubsystem::Tick(float DeltaTime)
                 FAIMoveRequest MoveReq(MoveGoalLoc);
                 const float AcceptRadius = bIsBlocked ? 25.f : (bIsTargetAttractor ? 45.f : 55.f);
                 MoveReq.SetAcceptanceRadius(AcceptRadius);
-                MoveReq.SetUsePathfinding(true); // چاککردنی Bug 5: هەمیشە لەسەر NavMesh بمێنێتەوە تا لە دیوار گیر نەخوات
+                MoveReq.SetUsePathfinding(true);
                 MoveReq.SetAllowPartialPath(true);
                 MoveReq.SetProjectGoalLocation(true);
 

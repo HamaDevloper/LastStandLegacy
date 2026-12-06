@@ -170,45 +170,105 @@ void APackAPunchMachine::Interact(AHama* InteractingPlayer)
     }
 }
 
-
 FText APackAPunchMachine::GetInteractMessage(AHama* InteractingPlayer)
 {
-    if (!IsValid(InteractingPlayer)) return FText::GetEmpty();
+    if (!IsValid(InteractingPlayer))
+    {
+        return FText::GetEmpty();
+    }
+
+    if (!CachedPC.IsValid())
+    {
+        CachedPC = Cast<AHamaPlayerController>(InteractingPlayer->GetController());
+    }
+
+    AHamaPlayerController* PC = CachedPC.Get();
+    const EInputDeviceBrand CurrentBrand = PC ? PC->CurrentInputBrand : EInputDeviceBrand::KeyboardMouse;
+
+    bool bCanUpgradeWeapon = false;
+    int32 Cost = 0;
+    if (MachineState == EPaPState::Idle)
+    {
+        ABaseWeapon* Weapon = InteractingPlayer->GetCurrentWeapon();
+        bCanUpgradeWeapon = (Weapon && Weapon->GetUpgradedWeaponClass());
+        if (bCanUpgradeWeapon)
+        {
+            Cost = GetCurrentPrice(InteractingPlayer);
+        }
+    }
+
+    const bool bIsOwner = (MachineState == EPaPState::ReadyForPickup) && (InteractingPlayer == CurrentOwnerPlayer);
+
+    if (bHasCachedMessage &&
+        CachedMachineState == MachineState &&
+        bCachedCanUpgradeWeapon == bCanUpgradeWeapon &&
+        bCachedIsOwner == bIsOwner &&
+        CachedCost == Cost &&
+        CachedInputBrand == CurrentBrand)
+    {
+        return CachedInteractMessage;
+    }
+
+    CachedMachineState = MachineState;
+    bCachedCanUpgradeWeapon = bCanUpgradeWeapon;
+    bCachedIsOwner = bIsOwner;
+    CachedCost = Cost;
+    CachedInputBrand = CurrentBrand;
+    bHasCachedMessage = true;
+
+    const FText KeyText = PC ? PC->GetInteractKeyText() : FText::FromString(TEXT("F"));
 
     switch (MachineState)
     {
     case EPaPState::Idle:
     {
-        ABaseWeapon* Weapon = InteractingPlayer->GetCurrentWeapon();
-        if (!Weapon || !Weapon->GetUpgradedWeaponClass())
+        if (!bCanUpgradeWeapon)
         {
-            return LOCTEXT("Interact_CannotUpgrade", "Weapon Cannot Be Pack-A-Punched");
+            CachedInteractMessage = LOCTEXT("Interact_CannotUpgrade", "Weapon Cannot Be Pack-A-Punched");
         }
-
-        const int32 Cost = GetCurrentPrice(InteractingPlayer);
-        if (Cost <= 0)
+        else
         {
-            return LOCTEXT("Interact_PaPFree", "Hold [F] to Pack-A-Punch Weapon [FREE]");
-        }
+            FFormatNamedArguments Args;
+            Args.Add(TEXT("Key"), KeyText);
 
-        FFormatNamedArguments Args;
-        Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(Cost)));
-        return FText::Format(LOCTEXT("InteractMessage_Idle", "Hold [F] to Pack-A-Punch Weapon [Cost: {Cost}]"), Args);
+            if (Cost <= 0)
+            {
+                CachedInteractMessage = FText::Format(LOCTEXT("Interact_PaPFree", "Hold [{Key}] to Pack-A-Punch Weapon [FREE]"), Args);
+            }
+            else
+            {
+                Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(Cost)));
+                CachedInteractMessage = FText::Format(LOCTEXT("InteractMessage_Idle", "Hold [{Key}] to Pack-A-Punch Weapon [Cost: {Cost}]"), Args);
+            }
+        }
+        break;
     }
 
     case EPaPState::Upgrading:
-        return LOCTEXT("InteractMessage_Upgrading", "Upgrading Weapon...");
+        CachedInteractMessage = LOCTEXT("InteractMessage_Upgrading", "Upgrading Weapon...");
+        break;
 
     case EPaPState::ReadyForPickup:
-        if (InteractingPlayer == CurrentOwnerPlayer)
+    {
+        if (bIsOwner)
         {
-            return LOCTEXT("InteractMessage_ReadyForPickup", "Hold [F] to Take Upgraded Weapon");
+            FFormatNamedArguments Args;
+            Args.Add(TEXT("Key"), KeyText);
+            CachedInteractMessage = FText::Format(LOCTEXT("InteractMessage_ReadyForPickup", "Hold [{Key}] to Take Upgraded Weapon"), Args);
         }
-        return FText::GetEmpty(); // بۆ کەسانی تر هیچ دەرنەکەوێت
+        else
+        {
+            CachedInteractMessage = FText::GetEmpty();
+        }
+        break;
+    }
 
     default:
-        return FText::GetEmpty(); 
+        CachedInteractMessage = FText::GetEmpty();
+        break;
     }
+
+    return CachedInteractMessage;
 }
 
 #undef LOCTEXT_NAMESPACE

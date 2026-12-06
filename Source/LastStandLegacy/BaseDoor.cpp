@@ -117,26 +117,50 @@ void ABaseDoor::Interact(AHama* InteractingPlayer)
 
 #define LOCTEXT_NAMESPACE "DoorSystem"
 
-FText ABaseDoor::GetInteractMessage(AHama* InteractingPlayer) 
+FText ABaseDoor::GetInteractMessage(AHama* InteractingPlayer)
 {
     if (!IsValid(InteractingPlayer))
     {
         return FText::GetEmpty();
     }
 
+    if (!CachedPC.IsValid())
+    {
+        CachedPC = Cast<AHamaPlayerController>(InteractingPlayer->GetController());
+    }
+
+    AHamaPlayerController* PC = CachedPC.Get();
+    const EInputDeviceBrand CurrentBrand = PC ? PC->CurrentInputBrand : EInputDeviceBrand::KeyboardMouse;
     const int32 Cost = GetCurrentCost(InteractingPlayer);
+
+    if (bHasCachedMessage &&
+        CachedCost == Cost &&
+        CachedInputBrand == CurrentBrand)
+    {
+        return CachedInteractMessage;
+    }
+
+    CachedCost = Cost;
+    CachedInputBrand = CurrentBrand;
+    bHasCachedMessage = true;
+
+    FFormatNamedArguments Args;
+    Args.Add(TEXT("Key"), PC ? PC->GetInteractKeyText() : FText::FromString(TEXT("F")));
 
     if (Cost <= 0)
     {
-        return LOCTEXT("DoorOpenFree", "Press [F] to Open Door [FREE]");
+        CachedInteractMessage = FText::Format(LOCTEXT("DoorOpenFree", "Press [{Key}] to Open Door [FREE]"), Args);
+    }
+    else
+    {
+        Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(Cost)));
+        CachedInteractMessage = FText::Format(LOCTEXT("DoorOpenWithCost", "Press [{Key}] to Open Door [Cost: {Cost}]"), Args);
     }
 
-    FFormatNamedArguments Args;
-
-    Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(Cost)));
-
-    return FText::Format(LOCTEXT("DoorOpenWithCost", "Press [F] to Open Door [Cost: {Cost}]"), Args);
+    return CachedInteractMessage;
 }
+
+#undef LOCTEXT_NAMESPACE
 
 #undef LOCTEXT_NAMESPACE
 

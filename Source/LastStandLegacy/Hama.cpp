@@ -3221,7 +3221,31 @@ bool AHama::CanInteract(AHama* InteractingPlayer)
 
 FText AHama::GetInteractMessage(AHama* InteractingPlayer)
 {
-    return LOCTEXT("ReviveTeammate", "Hold [F/X] To Revive");
+    if (!IsValid(InteractingPlayer))
+    {
+        return FText::GetEmpty();
+    }
+
+    if (!CachedInteractingPC.IsValid())
+    {
+        CachedInteractingPC = Cast<AHamaPlayerController>(InteractingPlayer->GetController());
+    }
+
+    AHamaPlayerController* PC = CachedInteractingPC.Get();
+    const uint8 CurrentBrand = PC ? static_cast<uint8>(PC->CurrentInputBrand) : 0;
+
+    if (CachedReviveInputBrand == CurrentBrand)
+    {
+        return CachedReviveMessage;
+    }
+
+    CachedReviveInputBrand = CurrentBrand;
+
+    FFormatNamedArguments Args;
+    Args.Add(TEXT("Key"), PC ? PC->GetInteractKeyText() : FText::FromString(TEXT("F")));
+
+    CachedReviveMessage = FText::Format(LOCTEXT("ReviveTeammate", "Hold [{Key}] To Revive"), Args);
+    return CachedReviveMessage;
 }
 
 void AHama::Interact(AHama* InteractingPlayer)

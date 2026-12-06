@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "InteractInterface.h"
+#include "HamaPlayerController.h"
 #include "PackAPunchMachine.generated.h"
 
 class ABaseWeapon;
@@ -104,4 +105,14 @@ protected:
 private:
     FTimerHandle UpgradeTimerHandle;
     FTimerHandle ExpirationTimerHandle;
+
+    FText CachedInteractMessage;
+    EPaPState CachedMachineState = EPaPState::Idle;
+    bool bCachedCanUpgradeWeapon = false;
+    bool bCachedIsOwner = false;
+    int32 CachedCost = -1;
+    EInputDeviceBrand CachedInputBrand = EInputDeviceBrand::KeyboardMouse;
+    bool bHasCachedMessage = false;
+
+    TWeakObjectPtr<AHamaPlayerController> CachedPC;
 };

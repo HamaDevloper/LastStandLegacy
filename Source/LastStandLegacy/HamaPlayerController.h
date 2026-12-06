@@ -13,6 +13,18 @@ class AHama;
 class ALastStandLegacyGameState;
 class AHamaPlayerState;
 
+UENUM(BlueprintType)
+enum class EInputDeviceBrand : uint8
+{
+    KeyboardMouse,
+    Xbox,
+    PlayStation,
+    SteamDeck,
+    Switch
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnInputBrandChanged, EInputDeviceBrand, NewBrand);
+
 UCLASS()
 class LASTSTANDLEGACY_API AHamaPlayerController : public APlayerController
 {
@@ -91,4 +103,26 @@ private:
     float LastClientSwitchTime = -1.0f;
     float LastServerSwitchTime = -1.0f;
     static constexpr float SpectateSwitchCooldown = 0.15f;
+
+
+public:
+
+    UPROPERTY(BlueprintReadOnly, Category = "Input")
+    EInputDeviceBrand CurrentInputBrand = EInputDeviceBrand::KeyboardMouse;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Input")
+    bool bIsUsingGamepad = false;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Input")
+    bool bForcePlayStationPrompts = false;
+
+    UPROPERTY(BlueprintAssignable, Category = "Input")
+    FOnInputBrandChanged OnInputBrandChanged;
+
+    UFUNCTION(BlueprintPure, Category = "Input")
+    FText GetInteractKeyText() const;
+
+private:
+    void HandleAnyKeyPressed(FKey PressedKey);
+    EInputDeviceBrand DetectGamepadBrand() const;
 };

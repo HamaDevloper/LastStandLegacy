@@ -253,34 +253,74 @@ FText AGambleMachine::GetInteractMessage(AHama* InteractingPlayer)
         return FText::GetEmpty();
     }
 
+    if (!CachedPC.IsValid())
+    {
+        CachedPC = Cast<AHamaPlayerController>(InteractingPlayer->GetController());
+    }
+
+    AHamaPlayerController* PC = CachedPC.Get();
+    const EInputDeviceBrand CurrentBrand = PC ? PC->CurrentInputBrand : EInputDeviceBrand::KeyboardMouse;
+    const bool bIsCurrentGambler = (CurrentGambler == InteractingPlayer);
+
+    // پشکنینی Cache: ئەگەر دۆخ و نرخ و خاوەندارێتی و ئامێرەکە نەگۆڕابن، ڕاستەوخۆ پەیامە کۆنەکە دەگەڕێنێتەوە
+    if (bHasCachedMessage &&
+        CachedMachineState == MachineState &&
+        CachedGamblePrice == GamblePrice &&
+        bCachedIsCurrentGambler == bIsCurrentGambler &&
+        CachedInputBrand == CurrentBrand)
+    {
+        return CachedInteractMessage;
+    }
+
+    CachedMachineState = MachineState;
+    CachedGamblePrice = GamblePrice;
+    bCachedIsCurrentGambler = bIsCurrentGambler;
+    CachedInputBrand = CurrentBrand;
+    bHasCachedMessage = true;
+
+    const FText KeyText = PC ? PC->GetInteractKeyText() : FText::FromString(TEXT("F"));
+
     switch (MachineState)
     {
     case EGambleState::Idle:
     {
         FFormatNamedArguments Args;
+        Args.Add(TEXT("Key"), KeyText);
         Args.Add(TEXT("Cost"), GamblePrice);
 
-        return FText::Format(LOCTEXT("GambleWithCost", "Press [F] to Gamble [Cost: {Cost}]"), Args);
+        CachedInteractMessage = FText::Format(LOCTEXT("GambleWithCost", "Press [{Key}] to Gamble [Cost: {Cost}]"), Args);
+        break;
     }
 
     case EGambleState::Gambling:
-        return LOCTEXT("GambleInProgress", "Gambling...");
+        CachedInteractMessage = LOCTEXT("GambleInProgress", "Gambling...");
+        break;
 
     case EGambleState::Ready:
-        if (CurrentGambler == InteractingPlayer)
+    {
+        if (bIsCurrentGambler)
         {
-            return LOCTEXT("GambleClaim", "Press [F] to Claim Prize");
+            FFormatNamedArguments Args;
+            Args.Add(TEXT("Key"), KeyText);
+            CachedInteractMessage = FText::Format(LOCTEXT("GambleClaim", "Press [{Key}] to Claim Prize"), Args);
         }
-        return FText::GetEmpty();
+        else
+        {
+            CachedInteractMessage = FText::GetEmpty();
+        }
+        break;
+    }
 
     default:
-        return FText::GetEmpty();
+        CachedInteractMessage = FText::GetEmpty();
+        break;
     }
+
+    return CachedInteractMessage;
 }
 
 void AGambleMachine::OnRep_MachineState()
 {
-
 }
 
 #undef LOCTEXT_NAMESPACE

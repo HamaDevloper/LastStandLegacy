@@ -5,6 +5,7 @@
 #include "InteractInterface.h"
 #include "Net/Core/PushModel/PushModel.h"
 #include "GobbleGumTypes.h"
+#include "HamaPlayerController.h"
 #include "GobbleGumMachine.generated.h"
 
 class UStaticMeshComponent;
@@ -104,4 +105,16 @@ protected:
 
     FTimerHandle TimerHandle_Roll;
     FTimerHandle TimerHandle_Timeout;
+
+private:
+    FText CachedInteractMessage;
+    EGobbleGumMachineState CachedMachineState = EGobbleGumMachineState::Idle;
+    int32 CachedCost = -1;
+    bool bCachedReachedLimit = false;
+    bool bCachedIsBuyer = false;
+    EInputDeviceBrand CachedInputBrand = EInputDeviceBrand::KeyboardMouse;
+    bool bHasCachedMessage = false;
+
+    TWeakObjectPtr<AHamaPlayerController> CachedPC;
+    TWeakObjectPtr<const UObject> CachedDispensedGum;
 };

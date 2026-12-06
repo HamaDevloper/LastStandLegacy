@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "InteractInterface.h"
+#include "HamaPlayerController.h"
 #include "BaseDoor.generated.h"
 
 class UStaticMeshComponent;
@@ -63,4 +64,10 @@ private:
     void OpenDoor(AHama* Player, AHamaPlayerState* PS, int32 Cost);
     int32 GetCurrentCost(const AHama* Player) const;
     bool HasRequiredPower() const;
+
+    FText CachedInteractMessage;
+    int32 CachedCost = -1;
+    EInputDeviceBrand CachedInputBrand = EInputDeviceBrand::KeyboardMouse;
+    bool bHasCachedMessage = false;
+    TWeakObjectPtr<AHamaPlayerController> CachedPC;
 };

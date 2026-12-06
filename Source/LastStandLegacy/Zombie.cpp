@@ -30,7 +30,7 @@ AZombie::AZombie()
     AutoPossessAI = EAutoPossessAI::PlacedInWorldOrSpawned;
 
     SetNetUpdateFrequency(5.f);
-    SetMinNetUpdateFrequency(5.f);
+    SetMinNetUpdateFrequency(2.f);
     SetNetCullDistanceSquared(1600000000.0f);
 
     MaxHealth = BaseHealth;
@@ -119,9 +119,16 @@ void AZombie::BeginPlay()
         if (!IsRunningDedicatedServer())
         {
             MeshComp->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
-            MeshComp->bEnableUpdateRateOptimizations = false;
+
+            MeshComp->bEnableUpdateRateOptimizations = true;
+            MeshComp->bSkipKinematicUpdateWhenInterpolating = true;
+            MeshComp->bSkipBoundsUpdateWhenInterpolating = true;
             MeshComp->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickMontagesWhenNotRendered;
+
             MeshComp->bCastFarShadow = false;
+            MeshComp->bCastInsetShadow = false;
+            MeshComp->bAffectDistanceFieldLighting = false;
+            MeshComp->SetMinLOD(1);
         }
         else
         {
@@ -191,11 +198,12 @@ void AZombie::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeP
 
 void AZombie::ApplyServerLOD(uint8 Tier)
 {
+    Tier = FMath::Min<uint8>(Tier, 2);
     if (Tier == ServerLODTier || !CachedMovement) return;
     ServerLODTier = Tier;
 
-    static constexpr float NetFreq[] = { 30.f, 15.f, 6.f };
-    static constexpr float MoveTickInt[] = { 0.f, 0.f, 0.025f };
+    static constexpr float NetFreq[] = { 18.f, 10.f, 4.f };
+    static constexpr float MoveTickInt[] = { 0.f, 0.033f, 0.066f };
 
     SetNetUpdateFrequency(NetFreq[Tier]);
     CachedMovement->SetComponentTickInterval(MoveTickInt[Tier]);
@@ -277,6 +285,8 @@ void AZombie::InitializeForPool()
     SetNetUpdateFrequency(1.f);
 
     ApplyStateVisualsAndPhysics(EZombiePoolState::Pooled);
+
+    GetWorldTimerManager().SetTimer(TimerHandle_Dormant, this, &AZombie::GoDormant, 0.5f, false);
 }
 
 void AZombie::ActivateFromPool(const FVector& SpawnLocation, const FRotator& SpawnRotation, int32 CurrentRound)
@@ -301,6 +311,7 @@ void AZombie::ActivateFromPool(const FVector& SpawnLocation, const FRotator& Spa
     NextForceRepathTime = 0.f;
     NextRepathAllowedTime = 0.f;
     NextAllowedAttackTime = 0.f;
+    BlockedSinceTime = -1.f;
     ServerLODTier = 255;
 
     if (USkeletalMeshComponent* MeshComp = GetMesh())
@@ -1072,6 +1083,7 @@ void AZombie::RelocateTo(const FVector& NewLocation, const FRotator& NewRotation
     bIsAttacking = false;
     NextRepathAllowedTime = 0.f;
     NextForceRepathTime = 0.f;
+    BlockedSinceTime = -1.f;
     LastTargetLocation = FVector::ZeroVector;
 
     const float Now = GetWorld()->GetTimeSeconds();
@@ -1187,7 +1199,6 @@ void AZombie::ApplyElectricStun()
         }
     }
 
-    // ناردنی فەرمانی لێدانی ئەەنیمەیشن بۆ هەموو کڵاینتەکان
     StunPlayCount++;
     MARK_PROPERTY_DIRTY_FROM_NAME(AZombie, StunPlayCount, this);
     ForceNetUpdate();

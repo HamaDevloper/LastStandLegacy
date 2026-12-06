@@ -1,6 +1,4 @@
-﻿// Fill out your copyright notice in the Description page of Project Settings.
-
-#include "BasePerk.h"
+﻿#include "BasePerk.h"
 #include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/PointLightComponent.h"
@@ -161,19 +159,16 @@ void ABasePerk::OnRep_IsDepleted()
         TriggerBox->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     }
 
-    // ٢. کوژاندنەوەی گڵۆپ
     if (MachineLight)
     {
         MachineLight->SetVisibility(false);
     }
 
-    // ٣. کوژاندنەوەی Emissiveی مەتریالەکە لەسەر ئامێرەکە
     if (PerkMachineMesh)
     {
         PerkMachineMesh->SetScalarParameterValueOnMaterials(TEXT("EmissiveIntensity"), 0.0f);
     }
 
-    // ٤. دەنگی شۆرت و کوژانەوەی کارەبا
     if (PowerDownSound)
     {
         UGameplayStatics::PlaySoundAtLocation(this, PowerDownSound, GetActorLocation());
@@ -184,47 +179,76 @@ void ABasePerk::OnRep_IsDepleted()
 
 FText ABasePerk::GetInteractMessage(AHama* InteractingPlayer)
 {
-    // ١. ئەگەر ئامێرەکە سووتا بێت یان یاریزان نەبێت
     if (bIsDepleted || !IsValid(InteractingPlayer))
     {
         return FText::GetEmpty();
     }
 
-    UWorld* World = GetWorld();
-    ALastStandLegacyGameState* GS = World ? World->GetGameState<ALastStandLegacyGameState>() : nullptr;
+    if (!CachedGS.IsValid())
+    {
+        if (UWorld* World = GetWorld())
+        {
+            CachedGS = World->GetGameState<ALastStandLegacyGameState>();
+        }
+    }
+
+    ALastStandLegacyGameState* GS = CachedGS.Get();
     if (!GS)
     {
         return FText::GetEmpty();
     }
 
     const bool bIsSoloQuickRevive = (PerkID == FName("QuickRevive") && GS->bIsSoloMatch);
-
-    // ٣. پشکنینی سۆلۆ کویک ڕیڤایڤ ئەگەر هەلی نەمابێت (زیاتر لە ٣ جار)
     if (bIsSoloQuickRevive && SoloUsesLeftForQuickRevive <= 0)
     {
         return FText::GetEmpty();
     }
 
-    // ٤. ئەگەر کارەبا نەبوو (جگە لە سۆلۆ کویک ڕیڤایڤ کە بێ کارەباش کار دەکات)
-    if (!bIsSoloQuickRevive && !GS->bIsPowerOn)
+    if (!CachedPC.IsValid())
     {
-        return LOCTEXT("PerkNeedPower", "You must turn on the power first!");
+        CachedPC = Cast<AHamaPlayerController>(InteractingPlayer->GetController());
     }
 
-    // ٥. وەرگرتنی نرخ بە لەبەرچاوگرتنی Shopping Free
+    AHamaPlayerController* PC = CachedPC.Get();
+    const EInputDeviceBrand CurrentBrand = PC ? PC->CurrentInputBrand : EInputDeviceBrand::KeyboardMouse;
+    const bool bPowerOn = GS->bIsPowerOn;
     const int32 Cost = GetCurrentCost(InteractingPlayer);
 
+    // پشکنینی Cache: ئەگەر کارەبا و نرخ و ئامێرەکە نەگۆڕابن، ڕاستەوخۆ پەیامە کۆنەکە دەگەڕێنێتەوە
+    if (bHasCachedMessage &&
+        bCachedPowerOn == bPowerOn &&
+        CachedCost == Cost &&
+        CachedInputBrand == CurrentBrand)
+    {
+        return CachedInteractMessage;
+    }
+
+    bCachedPowerOn = bPowerOn;
+    CachedCost = Cost;
+    CachedInputBrand = CurrentBrand;
+    bHasCachedMessage = true;
+
+    if (!bIsSoloQuickRevive && !bPowerOn)
+    {
+        CachedInteractMessage = LOCTEXT("PerkNeedPower", "You must turn on the power first!");
+        return CachedInteractMessage;
+    }
+
     FFormatNamedArguments Args;
+    Args.Add(TEXT("Key"), PC ? PC->GetInteractKeyText() : FText::FromString(TEXT("F")));
     Args.Add(TEXT("PerkName"), FText::FromName(PerkID));
 
     if (Cost <= 0)
     {
-        return FText::Format(LOCTEXT("PerkBuyFree", "Press [F] to buy {PerkName} [FREE]"), Args);
+        CachedInteractMessage = FText::Format(LOCTEXT("PerkBuyFree", "Press [{Key}] to buy {PerkName} [FREE]"), Args);
+    }
+    else
+    {
+        Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(Cost)));
+        CachedInteractMessage = FText::Format(LOCTEXT("PerkBuyWithCost", "Press [{Key}] to buy {PerkName} [Cost: {Cost}]"), Args);
     }
 
-    Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(Cost)));
-
-    return FText::Format(LOCTEXT("PerkBuyWithCost", "Press [F] to buy {PerkName} [Cost: {Cost}]"), Args);
+    return CachedInteractMessage;
 }
 
 #undef LOCTEXT_NAMESPACE

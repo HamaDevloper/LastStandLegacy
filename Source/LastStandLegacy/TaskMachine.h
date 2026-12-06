@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "InteractInterface.h"
+#include "HamaPlayerController.h"
 #include "TaskMachine.generated.h"
 
 class UBoxComponent;
@@ -64,4 +65,15 @@ private:
     TWeakObjectPtr<UTaskComponent> CachedTaskComp;
 
     UTaskComponent* GetCachedTaskComp();
+
+    FText CachedInteractMessage;
+    bool bCachedNeedsPower = false;
+    bool bCachedTaskActive = false;
+    bool bCachedHasRemaining = true;
+    bool bCachedIsFree = false;
+    int32 CachedTaskCost = -1;
+    EInputDeviceBrand CachedInputBrand = EInputDeviceBrand::KeyboardMouse;
+    bool bHasCachedMessage = false;
+
+    TWeakObjectPtr<AHamaPlayerController> CachedPC;
 };

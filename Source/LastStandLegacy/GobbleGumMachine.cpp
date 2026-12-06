@@ -197,46 +197,85 @@ FText AGobbleGumMachine::GetInteractMessage(AHama* InteractingPlayer)
         return FText::GetEmpty();
     }
 
+    if (!CachedPC.IsValid())
+    {
+        CachedPC = Cast<AHamaPlayerController>(InteractingPlayer->GetController());
+    }
+
+    AHamaPlayerController* PC = CachedPC.Get();
+    const EInputDeviceBrand CurrentBrand = PC ? PC->CurrentInputBrand : EInputDeviceBrand::KeyboardMouse;
+
+    bool bReachedLimit = false;
+    int32 Cost = 0;
     if (MachineState == EGobbleGumMachineState::Idle)
     {
-        // ١. ئەگەر هەموو هەلەکانی ئەم خولەی بەکارهێنابوو، نامەی چاوەڕوانی پیشان بدە
-        if (HasPlayerReachedRoundLimit(InteractingPlayer))
+        bReachedLimit = HasPlayerReachedRoundLimit(InteractingPlayer);
+        if (!bReachedLimit)
         {
-            return LOCTEXT("GobbleGumWaitNextRound", "Come back next round for another GobbleGum");
+            Cost = GetCurrentCost(InteractingPlayer);
         }
-
-        // ٢. پیشاندانی نرخە نوێیەکە (کە لەگەڵ هەر کڕینێکدا بەرز بووەتەوە)
-        const int32 Cost = GetCurrentCost(InteractingPlayer);
-
-        if (Cost <= 0)
-        {
-            return LOCTEXT("GobbleGumBuyFree", "Press [F] for GobbleGum [FREE]");
-        }
-
-        FFormatNamedArguments Args;
-        Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(Cost)));
-
-        return FText::Format(LOCTEXT("GobbleGumBuyWithCost", "Press [F] for GobbleGum [Cost: {Cost}]"), Args);
     }
 
-    if (MachineState == EGobbleGumMachineState::Dispensed)
+    const bool bIsBuyer = (MachineState == EGobbleGumMachineState::Dispensed) && (InteractingPlayer == CurrentBuyer);
+    const UObject* CurrentGum = DispensedGum;
+
+    if (bHasCachedMessage &&
+        CachedMachineState == MachineState &&
+        bCachedReachedLimit == bReachedLimit &&
+        CachedCost == Cost &&
+        bCachedIsBuyer == bIsBuyer &&
+        CachedDispensedGum.Get() == CurrentGum &&
+        CachedInputBrand == CurrentBrand)
     {
-        if (InteractingPlayer == CurrentBuyer)
+        return CachedInteractMessage;
+    }
+
+    CachedMachineState = MachineState;
+    bCachedReachedLimit = bReachedLimit;
+    CachedCost = Cost;
+    bCachedIsBuyer = bIsBuyer;
+    CachedDispensedGum = CurrentGum;
+    CachedInputBrand = CurrentBrand;
+    bHasCachedMessage = true;
+
+    const FText KeyText = PC ? PC->GetInteractKeyText() : FText::FromString(TEXT("F"));
+
+    if (MachineState == EGobbleGumMachineState::Idle)
+    {
+        if (bReachedLimit)
+        {
+            CachedInteractMessage = LOCTEXT("GobbleGumWaitNextRound", "Come back next round for another GobbleGum");
+        }
+        else
         {
             FFormatNamedArguments Args;
-            const FText GumText = DispensedGum
-                ? DispensedGum->GumName
-                : LOCTEXT("DefaultGumName", "GobbleGum");
+            Args.Add(TEXT("Key"), KeyText);
 
-            Args.Add(TEXT("GumName"), GumText);
-
-            return FText::Format(LOCTEXT("GobbleGumTake", "Press [F] to Take {GumName}"), Args);
+            if (Cost <= 0)
+            {
+                CachedInteractMessage = FText::Format(LOCTEXT("GobbleGumBuyFree", "Press [{Key}] for GobbleGum [FREE]"), Args);
+            }
+            else
+            {
+                Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(Cost)));
+                CachedInteractMessage = FText::Format(LOCTEXT("GobbleGumBuyWithCost", "Press [{Key}] for GobbleGum [Cost: {Cost}]"), Args);
+            }
         }
-
-        return FText::GetEmpty();
+        return CachedInteractMessage;
     }
 
-    return FText::GetEmpty();
+    if (MachineState == EGobbleGumMachineState::Dispensed && bIsBuyer)
+    {
+        FFormatNamedArguments Args;
+        Args.Add(TEXT("Key"), KeyText);
+        Args.Add(TEXT("GumName"), DispensedGum ? DispensedGum->GumName : LOCTEXT("DefaultGumName", "GobbleGum"));
+
+        CachedInteractMessage = FText::Format(LOCTEXT("GobbleGumTake", "Press [{Key}] to Take {GumName}"), Args);
+        return CachedInteractMessage;
+    }
+
+    CachedInteractMessage = FText::GetEmpty();
+    return CachedInteractMessage;
 }
 
 #undef LOCTEXT_NAMESPACE

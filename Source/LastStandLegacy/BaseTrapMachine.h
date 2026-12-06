@@ -4,6 +4,7 @@
 #include "GameFramework/Actor.h"
 #include "InteractInterface.h"
 #include "Net/Core/PushModel/PushModel.h"
+#include "HamaPlayerController.h"
 #include "BaseTrapMachine.generated.h"
 
 class UStaticMeshComponent;
@@ -91,4 +92,12 @@ public:
 
 private:
     TWeakObjectPtr<AHama> ActivatingPlayer;
+
+    FText CachedInteractMessage;
+    ETrapMachineState CachedTrapState = ETrapMachineState::Ready;
+    int32 CachedCost = -1;
+    EInputDeviceBrand CachedInputBrand = EInputDeviceBrand::KeyboardMouse;
+    bool bHasCachedMessage = false;
+
+    TWeakObjectPtr<AHamaPlayerController> CachedPC;
 };

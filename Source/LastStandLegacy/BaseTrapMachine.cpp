@@ -158,32 +158,67 @@ void ABaseTrapMachine::SetTrapState_Server(ETrapMachineState NewState)
 
 FText ABaseTrapMachine::GetInteractMessage(AHama* InteractingPlayer)
 {
+    if (!IsValid(InteractingPlayer))
+    {
+        return FText::GetEmpty();
+    }
+
+    if (!CachedPC.IsValid())
+    {
+        CachedPC = Cast<AHamaPlayerController>(InteractingPlayer->GetController());
+    }
+
+    AHamaPlayerController* PC = CachedPC.Get();
+    const EInputDeviceBrand CurrentBrand = PC ? PC->CurrentInputBrand : EInputDeviceBrand::KeyboardMouse;
+    const int32 Cost = (TrapState == ETrapMachineState::Ready) ? GetCurrentCost(InteractingPlayer) : 0;
+
+    // پشکنینی Cache: ئەگەر دۆخی تەڵەکە و نرخ و ئامێرەکە نەگۆڕابن، ڕاستەوخۆ پەیامە کۆنەکە دەگەڕێنێتەوە
+    if (bHasCachedMessage &&
+        CachedTrapState == TrapState &&
+        CachedCost == Cost &&
+        CachedInputBrand == CurrentBrand)
+    {
+        return CachedInteractMessage;
+    }
+
+    CachedTrapState = TrapState;
+    CachedCost = Cost;
+    CachedInputBrand = CurrentBrand;
+    bHasCachedMessage = true;
+
     switch (TrapState)
     {
     case ETrapMachineState::Ready:
     {
-        const int32 Cost = GetCurrentCost(InteractingPlayer);
+        FFormatNamedArguments Args;
+        Args.Add(TEXT("Key"), PC ? PC->GetInteractKeyText() : FText::FromString(TEXT("F")));
 
         if (Cost <= 0)
         {
-            return LOCTEXT("ActivateTrapFree", "Hold [F] to activate trap [FREE]");
+            CachedInteractMessage = FText::Format(LOCTEXT("ActivateTrapFree", "Hold [{Key}] to activate trap [FREE]"), Args);
         }
-
-        FFormatNamedArguments Args;
-        Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(Cost)));
-
-        return FText::Format(LOCTEXT("ActivateTrap", "Hold [F] to activate trap [Cost: {Cost}]"), Args);
+        else
+        {
+            Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(Cost)));
+            CachedInteractMessage = FText::Format(LOCTEXT("ActivateTrap", "Hold [{Key}] to activate trap [Cost: {Cost}]"), Args);
+        }
+        break;
     }
 
     case ETrapMachineState::Active:
-        return LOCTEXT("ActiveTrap", "Trap is currently active...");
+        CachedInteractMessage = LOCTEXT("ActiveTrap", "Trap is currently active...");
+        break;
 
     case ETrapMachineState::CoolDown:
-        return LOCTEXT("CoolDownTrap", "Trap is cooling down...");
+        CachedInteractMessage = LOCTEXT("CoolDownTrap", "Trap is cooling down...");
+        break;
 
     default:
-        return LOCTEXT("DefaultTrap", "Unknown trap state...");
+        CachedInteractMessage = LOCTEXT("DefaultTrap", "Unknown trap state...");
+        break;
     }
+
+    return CachedInteractMessage;
 }
 
 #undef LOCTEXT_NAMESPACE

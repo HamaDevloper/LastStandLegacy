@@ -351,23 +351,27 @@ void UHamaMainWidget::HandleAmmoUpdate(int32 CurrentAmmo, int32 ReserveAmmo)
 
 void UHamaMainWidget::HandleInteractUpdate(const FText& Message)
 {
+    UE_LOG(LogTemp, Warning, TEXT("Interact Msg: %s"), *Message.ToString());
     if (!InteractText) return;
 
     if (Message.IsEmpty())
     {
         if (InteractText->GetVisibility() != ESlateVisibility::Collapsed)
         {
-            InteractBorder->SetVisibility(ESlateVisibility::Collapsed);
+            if (InteractBorder) InteractBorder->SetVisibility(ESlateVisibility::Collapsed);
             InteractText->SetVisibility(ESlateVisibility::Collapsed);
         }
     }
     else
     {
-        InteractText->SetText(Message);
+        if (!InteractText->GetText().EqualTo(Message))
+        {
+            InteractText->SetText(Message);
+        }
 
         if (InteractText->GetVisibility() != ESlateVisibility::HitTestInvisible)
         {
-            InteractBorder->SetVisibility(ESlateVisibility::HitTestInvisible);
+            if (InteractBorder) InteractBorder->SetVisibility(ESlateVisibility::HitTestInvisible);
             InteractText->SetVisibility(ESlateVisibility::HitTestInvisible);
         }
     }

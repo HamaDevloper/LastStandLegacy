@@ -115,7 +115,10 @@ void AGrenadeAmmo::Interact(AHama* InteractingPlayer)
 
 FText AGrenadeAmmo::GetInteractMessage(AHama* InteractingPlayer)
 {
-    if (!IsValid(InteractingPlayer)) return FText::GetEmpty();
+    if (!IsValid(InteractingPlayer))
+    {
+        return FText::GetEmpty();
+    }
 
     if (UThrowableComponent* ThrowableComp = InteractingPlayer->GetThrowableComponent())
     {
@@ -125,17 +128,40 @@ FText AGrenadeAmmo::GetInteractMessage(AHama* InteractingPlayer)
         }
     }
 
+    if (!CachedPC.IsValid())
+    {
+        CachedPC = Cast<AHamaPlayerController>(InteractingPlayer->GetController());
+    }
+
+    AHamaPlayerController* PC = CachedPC.Get();
+    const EInputDeviceBrand CurrentBrand = PC ? PC->CurrentInputBrand : EInputDeviceBrand::KeyboardMouse;
     const int32 Cost = GetCurrentCost(InteractingPlayer);
+
+    if (bHasCachedMessage &&
+        CachedCost == Cost &&
+        CachedInputBrand == CurrentBrand)
+    {
+        return CachedInteractMessage;
+    }
+
+    CachedCost = Cost;
+    CachedInputBrand = CurrentBrand;
+    bHasCachedMessage = true;
+
+    FFormatNamedArguments Args;
+    Args.Add(TEXT("Key"), PC ? PC->GetInteractKeyText() : FText::FromString(TEXT("F")));
 
     if (Cost <= 0)
     {
-        return LOCTEXT("PurchaseGrenadeFree", "Press [F] to Buy Grenades [FREE]");
+        CachedInteractMessage = FText::Format(LOCTEXT("PurchaseGrenadeFree", "Press [{Key}] to Buy Grenades [FREE]"), Args);
+    }
+    else
+    {
+        Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(Cost)));
+        CachedInteractMessage = FText::Format(LOCTEXT("PurchaseGrenadeWithCost", "Press [{Key}] to Buy Grenades [Cost: {Cost}]"), Args);
     }
 
-    FFormatNamedArguments Args;
-    Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(Cost)));
-
-    return FText::Format(LOCTEXT("PurchaseGrenadeWithCost", "Press [F] to Buy Grenades [Cost: {Cost}]"), Args);
+    return CachedInteractMessage;
 }
 
 #undef LOCTEXT_NAMESPACE

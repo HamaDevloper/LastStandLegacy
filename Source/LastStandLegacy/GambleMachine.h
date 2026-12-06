@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "InteractInterface.h"
+#include "HamaPlayerController.h"
 #include "GambleMachine.generated.h"
 
 class UStaticMeshComponent;
@@ -73,4 +74,13 @@ protected:
 private:
     FTimerHandle StartGambleTimer;
     FTimerHandle EndGambleTimer;
+
+    FText CachedInteractMessage;
+    EGambleState CachedMachineState = EGambleState::Idle;
+    int32 CachedGamblePrice = -1;
+    bool bCachedIsCurrentGambler = false;
+    EInputDeviceBrand CachedInputBrand = EInputDeviceBrand::KeyboardMouse;
+    bool bHasCachedMessage = false;
+
+    TWeakObjectPtr<AHamaPlayerController> CachedPC;
 };

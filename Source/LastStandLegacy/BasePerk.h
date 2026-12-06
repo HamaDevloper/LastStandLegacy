@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "InteractInterface.h"
+#include "HamaPlayerController.h"
 #include "BasePerk.generated.h"
 
 class AHama;
@@ -12,6 +13,7 @@ class UBoxComponent;
 class UStaticMeshComponent;
 class UPointLightComponent;
 class USoundBase;
+class ALastStandLegacyGameState;
 
 UCLASS(Abstract, Blueprintable)
 class LASTSTANDLEGACY_API ABasePerk : public AActor, public IInteractInterface
@@ -77,4 +79,13 @@ public:
 
 private:
     static constexpr float MaxInteractDistanceSq = 250.0f * 250.0f;
+
+    FText CachedInteractMessage;
+    int32 CachedCost = -1;
+    bool bCachedPowerOn = false;
+    EInputDeviceBrand CachedInputBrand = EInputDeviceBrand::KeyboardMouse;
+    bool bHasCachedMessage = false;
+
+    TWeakObjectPtr<AHamaPlayerController> CachedPC;
+    TWeakObjectPtr<ALastStandLegacyGameState> CachedGS;
 };

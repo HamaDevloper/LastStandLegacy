@@ -28,7 +28,10 @@ public class LastStandLegacy : ModuleRules
             "AIModule",
             "Niagara",
             "NavigationSystem",
-            "CommonUI"
+            "CommonUI",
+            "OnlineSubsystem",
+            "OnlineSubsystemSteam",
+            "Steamworks"
         });
     }
 }

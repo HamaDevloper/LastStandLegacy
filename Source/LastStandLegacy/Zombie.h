@@ -192,6 +192,8 @@ public:
 
     float AttackDistanceSq;
 
+    float BlockedSinceTime = -1.f;
+
 private:
     UPROPERTY()
     TObjectPtr<ALastStandLegacyGameState> CachedGS = nullptr;

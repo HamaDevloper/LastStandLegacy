@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "InteractInterface.h"
+#include "HamaPlayerController.h"
 #include "WallWeaponBuy.generated.h"
 
 class ABaseWeapon;
@@ -56,4 +57,14 @@ public:
     virtual bool Client_PreInteract(AHama* Player) override;
     virtual bool ShouldCancelReloadOnInteract() const override { return true; }
     TSubclassOf<ABaseWeapon> GetUpgradedWeaponClass() const;
+
+private:
+    FText CachedInteractMessage;
+    bool bCachedIsUpgrading = false;
+    bool bCachedOwnsWeapon = false;
+    int32 CachedCost = -1;
+    EInputDeviceBrand CachedInputBrand = EInputDeviceBrand::KeyboardMouse;
+    bool bHasCachedMessage = false;
+
+    TWeakObjectPtr<AHamaPlayerController> CachedPC;
 };

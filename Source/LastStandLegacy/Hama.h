@@ -767,4 +767,9 @@ protected:
     float SnapZOffset = 0.0f;
 
     void StopSnap();
+
+private:
+    FText CachedReviveMessage;
+    uint8 CachedReviveInputBrand = 255;
+    TWeakObjectPtr<AHamaPlayerController> CachedInteractingPC;
 };

@@ -14,12 +14,165 @@
 #include "Engine/World.h"
 #include "TimerManager.h"
 #include "Algo/Sort.h"
+#include "GameFramework/InputDeviceSubsystem.h"
+
+#define USE_STEAM_INPUT 1
+
+#if USE_STEAM_INPUT
+#include "steam/steam_api.h"
+#endif
 
 AHamaPlayerController::AHamaPlayerController()
 {
     RecoilComponent = CreateDefaultSubobject<URecoilComponent>(TEXT("RecoilComponent"));
     LastClientSwitchTime = -100.0f;
     LastServerSwitchTime = -100.0f;
+}
+
+void AHamaPlayerController::SetupInputComponent()
+{
+    Super::SetupInputComponent();
+
+    if (InputComponent)
+    {
+        FInputKeyBinding& AnyKeyBinding = InputComponent->BindKey(EKeys::AnyKey, IE_Pressed, this, &AHamaPlayerController::HandleAnyKeyPressed);
+        AnyKeyBinding.bConsumeInput = false;
+        AnyKeyBinding.bExecuteWhenPaused = true;
+    }
+
+    if (UEnhancedInputComponent* EnhancedInput = CastChecked<UEnhancedInputComponent>(InputComponent))
+    {
+        if (SpectateNextAction)
+        {
+            EnhancedInput->BindAction(SpectateNextAction, ETriggerEvent::Started, this, &AHamaPlayerController::SpectateNextActionPressed);
+        }
+
+        if (SpectatePreviousAction)
+        {
+            EnhancedInput->BindAction(SpectatePreviousAction, ETriggerEvent::Started, this, &AHamaPlayerController::SpectatePreviousActionPressed);
+        }
+    }
+}
+
+void AHamaPlayerController::HandleAnyKeyPressed(FKey PressedKey)
+{
+    if (!PressedKey.IsValid())
+    {
+        return;
+    }
+
+    const bool bIsGamepad = PressedKey.IsGamepadKey();
+    const bool bWasGamepad = (CurrentInputBrand != EInputDeviceBrand::KeyboardMouse);
+
+    // تەنها کاتێک کاردەکات کە لە کیبۆردەوە بچێتە سەر کۆنترۆڵەر یان بە پێچەوانەوە
+    if (bIsGamepad != bWasGamepad)
+    {
+        CurrentInputBrand = bIsGamepad ? DetectGamepadBrand() : EInputDeviceBrand::KeyboardMouse;
+        OnInputBrandChanged.Broadcast(CurrentInputBrand);
+    }
+}
+
+EInputDeviceBrand AHamaPlayerController::DetectGamepadBrand() const
+{
+    if (bForcePlayStationPrompts)
+    {
+        return EInputDeviceBrand::PlayStation;
+    }
+
+#if USE_STEAM_INPUT
+    // ١. پشکنینی Steam Input (کاتێک یارییەکە لەسەر Steam کراوەتەوە)
+    // تێبینی: لە GameInstance::Init() پێویستە جارێک SteamInput()->Init(false) بانگ بکەیت
+    if (SteamInput())
+    {
+        // سەرەتا کۆنترۆڵەری سەرەکی یاریزانی یەکەم دەهێنێت
+        InputHandle_t ActiveHandle = SteamInput()->GetControllerForGamepadIndex(0);
+        if (ActiveHandle == 0)
+        {
+            InputHandle_t Handles[STEAM_INPUT_MAX_COUNT];
+            if (SteamInput()->GetConnectedControllers(Handles) > 0)
+            {
+                ActiveHandle = Handles[0];
+            }
+        }
+
+        if (ActiveHandle != 0)
+        {
+            const ESteamInputType InputType = SteamInput()->GetInputTypeForHandle(ActiveHandle);
+
+            switch (InputType)
+            {
+                // PlayStation (PS3, PS4, PS5 / DualSense)
+            case k_ESteamInputType_PS3Controller: // ئەگەر لە وەشانی کۆنی UE ئیرۆری دا ئەم دێڕە بسڕەوە
+            case k_ESteamInputType_PS4Controller:
+            case k_ESteamInputType_PS5Controller:
+                return EInputDeviceBrand::PlayStation;
+
+                // Steam Deck & Steam Controller
+            case k_ESteamInputType_SteamDeckController:
+            case k_ESteamInputType_SteamController:
+                return EInputDeviceBrand::SteamDeck;
+
+                // Nintendo Switch (Pro Controller & Joy-Cons)
+            case k_ESteamInputType_SwitchProController:
+            case k_ESteamInputType_SwitchJoyConPair:
+            case k_ESteamInputType_SwitchJoyConSingle:
+                return EInputDeviceBrand::Switch;
+
+                // Xbox (360, One, Series X|S) & Generic Gamepads
+            case k_ESteamInputType_XBox360Controller:
+            case k_ESteamInputType_XBoxOneController:
+            case k_ESteamInputType_GenericGamepad:
+            case k_ESteamInputType_AppleMFiController:
+            case k_ESteamInputType_AndroidController:
+            case k_ESteamInputType_Unknown:
+            default:
+                return EInputDeviceBrand::Xbox;
+            }
+        }
+    }
+#endif
+
+    // ٢. بۆ Epic Games و Windows (ئەگەر Steam چالاک نەبوو)
+    if (UInputDeviceSubsystem* InputSub = UInputDeviceSubsystem::Get())
+    {
+        const FHardwareDeviceIdentifier Device = InputSub->GetMostRecentlyUsedHardwareDevice(GetPlatformUserId());
+        const FString DeviceStr = Device.HardwareDeviceIdentifier.ToString();
+
+        // PlayStation
+        if (DeviceStr.Contains(TEXT("DualSense")) || DeviceStr.Contains(TEXT("DualShock")) ||
+            DeviceStr.Contains(TEXT("PS4")) || DeviceStr.Contains(TEXT("PS5")) || DeviceStr.Contains(TEXT("Sony")))
+        {
+            return EInputDeviceBrand::PlayStation;
+        }
+
+        // Nintendo Switch
+        if (DeviceStr.Contains(TEXT("Switch")) || DeviceStr.Contains(TEXT("Joy-Con")) ||
+            DeviceStr.Contains(TEXT("Pro Controller")) || DeviceStr.Contains(TEXT("Nintendo")))
+        {
+            return EInputDeviceBrand::Switch;
+        }
+
+        // Steam Deck / Valve
+        if (DeviceStr.Contains(TEXT("Steam")) || DeviceStr.Contains(TEXT("Valve")))
+        {
+            return EInputDeviceBrand::SteamDeck;
+        }
+    }
+
+    // بە شێوەی بنەڕەتی Xbox (360 / One / Series X|S)
+    return EInputDeviceBrand::Xbox;
+}
+
+FText AHamaPlayerController::GetInteractKeyText() const
+{
+    switch (CurrentInputBrand)
+    {
+    case EInputDeviceBrand::Xbox:        return FText::FromString(TEXT("X"));
+    case EInputDeviceBrand::PlayStation: return FText::FromString(TEXT("□")); 
+    case EInputDeviceBrand::SteamDeck:   return FText::FromString(TEXT("X"));
+    case EInputDeviceBrand::Switch:      return FText::FromString(TEXT("Y"));
+    default:                             return FText::FromString(TEXT("F"));
+    }
 }
 
 void AHamaPlayerController::BeginPlay()
@@ -78,24 +231,6 @@ void AHamaPlayerController::OnRep_Pawn()
         else
         {
             CheckAndBindUI();
-        }
-    }
-}
-
-void AHamaPlayerController::SetupInputComponent()
-{
-    Super::SetupInputComponent();
-
-    if (UEnhancedInputComponent* EnhancedInput = CastChecked<UEnhancedInputComponent>(InputComponent))
-    {
-        if (SpectateNextAction)
-        {
-            EnhancedInput->BindAction(SpectateNextAction, ETriggerEvent::Started, this, &AHamaPlayerController::SpectateNextActionPressed);
-        }
-
-        if (SpectatePreviousAction)
-        {
-            EnhancedInput->BindAction(SpectatePreviousAction, ETriggerEvent::Started, this, &AHamaPlayerController::SpectatePreviousActionPressed);
         }
     }
 }

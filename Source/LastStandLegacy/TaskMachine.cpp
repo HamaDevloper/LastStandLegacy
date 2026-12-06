@@ -147,35 +147,78 @@ void ATaskMachine::Interact(AHama* InteractingPlayer)
 
 FText ATaskMachine::GetInteractMessage(AHama* InteractingPlayer)
 {
-    if (!IsValid(InteractingPlayer)) return FText::GetEmpty();
+    if (!IsValid(InteractingPlayer))
+    {
+        return FText::GetEmpty();
+    }
 
     UTaskComponent* TaskComp = GetCachedTaskComp();
     ALastStandLegacyGameState* GS = CachedGameState.Get();
-    if (!GS || !TaskComp) return FText::GetEmpty();
-
-    if (bRequirePower && !GS->bIsPowerOn)
+    if (!GS || !TaskComp)
     {
-        return LOCTEXT("TaskNeedPower", "You must turn on the power first!");
+        return FText::GetEmpty();
     }
 
-    if (TaskComp->IsTaskActive())
+    if (!CachedPC.IsValid())
     {
-        return LOCTEXT("TaskInProgress", "A Task is already active!");
+        CachedPC = Cast<AHamaPlayerController>(InteractingPlayer->GetController());
     }
 
-    if (!TaskComp->HasRemainingTasks())
+    AHamaPlayerController* PC = CachedPC.Get();
+    const EInputDeviceBrand CurrentBrand = PC ? PC->CurrentInputBrand : EInputDeviceBrand::KeyboardMouse;
+
+    const bool bNeedsPower = (bRequirePower && !GS->bIsPowerOn);
+    const bool bTaskActive = TaskComp->IsTaskActive();
+    const bool bHasRemaining = TaskComp->HasRemainingTasks();
+
+    if (bHasCachedMessage &&
+        bCachedNeedsPower == bNeedsPower &&
+        bCachedTaskActive == bTaskActive &&
+        bCachedHasRemaining == bHasRemaining &&
+        bCachedIsFree == bIsFree &&
+        CachedTaskCost == TaskCost &&
+        CachedInputBrand == CurrentBrand)
     {
-        return LOCTEXT("TasksAllDone", "All Tasks completed!");
+        return CachedInteractMessage;
     }
 
-    if (bIsFree)
+    bCachedNeedsPower = bNeedsPower;
+    bCachedTaskActive = bTaskActive;
+    bCachedHasRemaining = bHasRemaining;
+    bCachedIsFree = bIsFree;
+    CachedTaskCost = TaskCost;
+    CachedInputBrand = CurrentBrand;
+    bHasCachedMessage = true;
+
+    if (bNeedsPower)
     {
-        return LOCTEXT("TaskStartFree", "Press [F] to start a Task [FREE]");
+        CachedInteractMessage = LOCTEXT("TaskNeedPower", "You must turn on the power first!");
+    }
+    else if (bTaskActive)
+    {
+        CachedInteractMessage = LOCTEXT("TaskInProgress", "A Task is already active!");
+    }
+    else if (!bHasRemaining)
+    {
+        CachedInteractMessage = LOCTEXT("TasksAllDone", "All Tasks completed!");
+    }
+    else
+    {
+        FFormatNamedArguments Args;
+        Args.Add(TEXT("Key"), PC ? PC->GetInteractKeyText() : FText::FromString(TEXT("F")));
+
+        if (bIsFree)
+        {
+            CachedInteractMessage = FText::Format(LOCTEXT("TaskStartFree", "Press [{Key}] to start a Task [FREE]"), Args);
+        }
+        else
+        {
+            Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(TaskCost)));
+            CachedInteractMessage = FText::Format(LOCTEXT("TaskStartCost", "Press [{Key}] to start a Task [Cost: {Cost}]"), Args);
+        }
     }
 
-    FFormatNamedArguments Args;
-    Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(TaskCost)));
-    return FText::Format(LOCTEXT("TaskStartCost", "Press [F] to start a Task [Cost: {Cost}]"), Args);
+    return CachedInteractMessage;
 }
 
 #undef LOCTEXT_NAMESPACE

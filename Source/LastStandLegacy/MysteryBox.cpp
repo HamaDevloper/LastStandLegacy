@@ -304,36 +304,59 @@ FText AMysteryBox::GetInteractMessage(AHama* InteractingPlayer)
         return FText::GetEmpty();
     }
 
-    // دۆخی ١: سندوقەکە داخراوە و دەکرێت بکرێتەوە
+    if (!CachedPC.IsValid())
+    {
+        CachedPC = Cast<AHamaPlayerController>(InteractingPlayer->GetController());
+    }
+
+    AHamaPlayerController* PC = CachedPC.Get();
+    const EInputDeviceBrand CurrentBrand = PC ? PC->CurrentInputBrand : EInputDeviceBrand::KeyboardMouse;
+    const int32 Cost = (BoxState == EMysteryBoxState::Idle) ? GetCurrentPrice(InteractingPlayer) : 0;
+    const bool bIsBuyer = (BoxState == EMysteryBoxState::WeaponOffered) && (InteractingPlayer == CurrentBuyer);
+
+    if (bHasCachedMessage &&
+        CachedBoxState == BoxState &&
+        CachedCost == Cost &&
+        bCachedIsBuyer == bIsBuyer &&
+        CachedInputBrand == CurrentBrand)
+    {
+        return CachedInteractMessage;
+    }
+
+    CachedBoxState = BoxState;
+    CachedCost = Cost;
+    bCachedIsBuyer = bIsBuyer;
+    CachedInputBrand = CurrentBrand;
+    bHasCachedMessage = true;
+
+    const FText KeyText = PC ? PC->GetInteractKeyText() : FText::FromString(TEXT("F"));
+
     if (BoxState == EMysteryBoxState::Idle)
     {
-        const int32 Cost = GetCurrentPrice(InteractingPlayer);
+        FFormatNamedArguments Args;
+        Args.Add(TEXT("Key"), KeyText);
 
         if (Cost <= 0)
         {
-            return LOCTEXT("MysteryBoxOpenFree", "Press [F] to Open Mystery Box [FREE]");
+            CachedInteractMessage = FText::Format(LOCTEXT("MysteryBoxOpenFree", "Press [{Key}] to Open Mystery Box [FREE]"), Args);
         }
-
-        FFormatNamedArguments Args;
-        // هێشتنەوەی ژمارەکە بە ئینگلیزی (Latin) لە هەموو زمانەکاندا
-        Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(Cost)));
-
-        return FText::Format(LOCTEXT("MysteryBoxOpenWithCost", "Press [F] to Open Mystery Box [Cost: {Cost}]"), Args);
-    }
-    // دۆخی ٢: چەک دەرچووە و ئامادەیە بۆ وەرگرتن
-    else if (BoxState == EMysteryBoxState::WeaponOffered)
-    {
-        // تەنها بۆ خودی کڕیارەکە دەقەکە پیشان بدە
-        if (InteractingPlayer == CurrentBuyer)
+        else
         {
-            return LOCTEXT("MysteryBoxTakeWeapon", "Press [F] to Take Weapon");
+            Args.Add(TEXT("Cost"), FText::FromString(FString::FromInt(Cost)));
+            CachedInteractMessage = FText::Format(LOCTEXT("MysteryBoxOpenWithCost", "Press [{Key}] to Open Mystery Box [Cost: {Cost}]"), Args);
         }
-
-        return FText::GetEmpty();
+        return CachedInteractMessage;
+    }
+    else if (BoxState == EMysteryBoxState::WeaponOffered && bIsBuyer)
+    {
+        FFormatNamedArguments Args;
+        Args.Add(TEXT("Key"), KeyText);
+        CachedInteractMessage = FText::Format(LOCTEXT("MysteryBoxTakeWeapon", "Press [{Key}] to Take Weapon"), Args);
+        return CachedInteractMessage;
     }
 
-    // لە دۆخەکانی تردا (وەک سووڕانی چەکەکان یان جوڵانی سندوقەکە بۆ شوێنێکی تر)
-    return FText::GetEmpty();
+    CachedInteractMessage = FText::GetEmpty();
+    return CachedInteractMessage;
 }
 
 #undef LOCTEXT_NAMESPACE

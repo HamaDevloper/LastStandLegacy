@@ -4,6 +4,7 @@
 #include "GameFramework/Actor.h"
 #include "InteractInterface.h"
 #include "Components/TimelineComponent.h"
+#include "HamaPlayerController.h"
 #include "MysteryBox.generated.h"
 
 class UStaticMeshComponent;
@@ -191,4 +192,13 @@ protected:
     UFUNCTION()
     void OnRep_OfferedThrowableClass();
 
+private:
+    FText CachedInteractMessage;
+    EMysteryBoxState CachedBoxState = EMysteryBoxState::Idle;
+    int32 CachedCost = -1;
+    bool bCachedIsBuyer = false;
+    EInputDeviceBrand CachedInputBrand = EInputDeviceBrand::KeyboardMouse;
+    bool bHasCachedMessage = false;
+
+    TWeakObjectPtr<AHamaPlayerController> CachedPC;
 };

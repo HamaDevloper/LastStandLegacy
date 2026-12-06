@@ -1,5 +1,6 @@
 #include "GobbleGumAction_StockOption.h"
 #include "GobbleGumComponent.h"
+#include "GameFramework/Character.h"
 
 UGobbleGumAction_StockOption::UGobbleGumAction_StockOption()
 {
