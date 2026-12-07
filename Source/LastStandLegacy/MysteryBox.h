@@ -149,7 +149,6 @@ public:
     void HandleFireSaleEnd();
     bool IsTemporaryFireSaleBox() const { return bIsTemporaryFireSaleBox; }
     void SetIsTemporaryFireSaleBox(bool bTemp) { bIsTemporaryFireSaleBox = bTemp; }
-    int32 GetCurrentPrice() const;
     AMysteryBoxSpawnPoint* GetCurrentSpawnPoint() const { return CurrentSpawnPoint; }
     void AssignSpawnPoint(AMysteryBoxSpawnPoint* NewSpawnPoint);
 

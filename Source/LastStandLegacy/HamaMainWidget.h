@@ -147,7 +147,6 @@ protected:
 
 private:
     int32 LastKnownPoints = 0;
-    bool bPointsInitialized = false;
 
 public:
     // --- Event Handlers ---

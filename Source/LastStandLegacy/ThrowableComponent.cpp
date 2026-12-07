@@ -60,6 +60,13 @@ void UThrowableComponent::BeginPlay()
         MonkeyThrowCooldown = (SectionIndex != INDEX_NONE) ? MonkeyThrowMontage->GetSectionLength(SectionIndex) : 0.8f;
     }
 
+    //Fix Ammo Bug
+    if (GetOwner() && GetOwner()->HasAuthority() && !MonkeyClass)
+    {
+        CurrentMonkeyCount = 0;
+        MARK_PROPERTY_DIRTY_FROM_NAME(UThrowableComponent, CurrentMonkeyCount, this);
+    }
+
     if (CharacterOwner && CharacterOwner->IsLocallyControlled())
     {
         OnThrowableCountChanged.ExecuteIfBound(CurrentMonkeyCount, CurrentGrenadeCount);

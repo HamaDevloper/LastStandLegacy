@@ -446,8 +446,12 @@ void AMysteryBox::FinishSpin()
 
     if (bShouldSpawnTeddy)
     {
-        HandleTeddyBear();
-        return;
+        UZombieDirectorSubsystem* Director = GetWorld()->GetSubsystem<UZombieDirectorSubsystem>();
+        if (Director && Director->GetRandomFreeMysteryBoxPoint(CurrentSpawnPoint) != nullptr)
+        {
+            HandleTeddyBear();
+            return;
+        }
     }
 
     bool bShouldOfferMonkey = false;

@@ -126,10 +126,10 @@ protected:
     UPROPERTY(Transient)
     float MonkeyThrowCooldown = 1.0f;
 
-    UPROPERTY(ReplicatedUsing = OnRep_GrenadeCount, VisibleInstanceOnly, Category = "Throwable|State")
+    UPROPERTY(ReplicatedUsing = OnRep_GrenadeCount, Transient)
     uint8 CurrentGrenadeCount = 3;
 
-    UPROPERTY(ReplicatedUsing = OnRep_MonkeyCount, VisibleInstanceOnly, Category = "Throwable|State")
+    UPROPERTY(ReplicatedUsing = OnRep_MonkeyCount, Transient)
     uint8 CurrentMonkeyCount = 0;
 
     UPROPERTY(ReplicatedUsing = OnRep_ChargeState, VisibleInstanceOnly, Category = "Throwable|State")

@@ -51,6 +51,8 @@ void UHamaMainWidget::NativeConstruct()
 
     if (GrenadeContainer) GrenadeContainer->ClearChildren();
     if (MonkeyContainer) MonkeyContainer->ClearChildren();
+    GrenadeImagePool.Empty();
+    MonkeyImagePool.Empty();
 
     if (PerkContainer && PerkImagePool.Num() == 0)
     {
@@ -217,17 +219,6 @@ void UHamaMainWidget::HandlePointsUpdate(int32 NewPoints)
         static const FText PointsFormatPattern = LOCTEXT("PointsFormat", "${0}");
         const FText FormattedNumber = FText::AsNumber(NewPoints, &NoGroupingOptions);
         Points->SetText(FText::Format(PointsFormatPattern, FormattedNumber));
-    }
-
-    if (!bPointsInitialized)
-    {
-        LastKnownPoints = NewPoints;
-        bPointsInitialized = true;
-        if (PointsDeltaText)
-        {
-            PointsDeltaText->SetVisibility(ESlateVisibility::Collapsed);
-        }
-        return;
     }
 
     const int32 Delta = NewPoints - LastKnownPoints;
@@ -475,6 +466,11 @@ void UHamaMainWidget::EnsureThrowablePoolSize(UHorizontalBox* Container, TArray<
 {
     if (!Container || TargetSize <= 0) return;
 
+    if (Pool.Num() == 0)
+    {
+        Container->ClearChildren();
+    }
+
     while (Pool.Num() < TargetSize)
     {
         UImage* NewImage = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass());
@@ -503,6 +499,8 @@ void UHamaMainWidget::EnsureThrowablePoolSize(UHorizontalBox* Container, TArray<
 
 void UHamaMainWidget::HandleThrowableCountUpdate(int32 MonkeyCount, int32 GrenadeCount)
 {
+    UE_LOG(LogTemp, Warning, TEXT("UI Update -> Monkey: %d | Grenade: %d"), MonkeyCount, GrenadeCount);
+
     const int32 TotalGrenades = GrenadeImagePool.Num();
     for (int32 i = 0; i < TotalGrenades; ++i)
     {
@@ -800,7 +798,6 @@ void UHamaMainWidget::UnbindAllEvents()
 {
     ResetReviveUI();
 
-    bPointsInitialized = false;
     LastKnownPoints = 0;
 
     if (CachedHamaChar.IsValid())
