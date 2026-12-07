@@ -63,7 +63,7 @@ protected:
     int32 FireSalePrice = 10;
 
     UPROPERTY(EditDefaultsOnly, Category = "MysteryBox|Settings")
-    float SpinDuration = 4.0f;
+    float SpinDuration = 5.0f;
 
     UPROPERTY(EditDefaultsOnly, Category = "MysteryBox|Settings")
     float OfferDuration = 10.0f;
@@ -95,6 +95,11 @@ protected:
 
     UPROPERTY(Replicated, BlueprintReadOnly, Category = "MysteryBox")
     TObjectPtr<AHama> CurrentBuyer;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+    TObjectPtr<USkeletalMeshComponent> OfferedWeaponSkeletalMesh;
+
+    TArray<TObjectPtr<USkeletalMesh>> CachedWeaponSkeletalMeshes;
 
     UPROPERTY()
     TObjectPtr<AMysteryBoxSpawnPoint> CurrentSpawnPoint;

@@ -170,7 +170,7 @@ public:
 protected:
     FWeaponData CurrentWeaponData;
 
-    UPROPERTY(Replicated, EditAnywhere, BlueprintReadWrite, Category = "Weapon|Ammo")
+    UPROPERTY(Replicated, BlueprintReadOnly, Category = "Weapon|Ammo")
     int32 CurrentAmmo;
 
     UPROPERTY(Replicated, BlueprintReadOnly, Category = "Weapon|LiveStats")
@@ -196,7 +196,7 @@ public:
     UPROPERTY(ReplicatedUsing = OnRep_Reload, BlueprintReadOnly, Category = "Weapon|LiveStats")
     bool bIsReloading = false;
 
-    UPROPERTY(Replicated, EditAnywhere, BlueprintReadWrite, Category = "Weapon|Ammo")
+    UPROPERTY(Replicated, BlueprintReadOnly, Category = "Weapon|Ammo")
     int32 ReserveAmmo;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Effects")

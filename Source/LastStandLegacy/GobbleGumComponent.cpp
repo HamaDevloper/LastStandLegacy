@@ -15,13 +15,12 @@ UGobbleGumComponent::UGobbleGumComponent()
 {
 #if !UE_BUILD_SHIPPING
         PrimaryComponentTick.bCanEverTick = false;
-        PrimaryComponentTick.TickInterval = 0.1f; // هەر 0.1 چرکە جارێک نوێ ببێتەوە (پێویست ناکات هەموو فرەیمێک بێت)
+        PrimaryComponentTick.TickInterval = 0.1f;
 #else
         PrimaryComponentTick.bCanEverTick = false;
 #endif
     SetIsReplicatedByDefault(true);
 }
-
 
 void UGobbleGumComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {

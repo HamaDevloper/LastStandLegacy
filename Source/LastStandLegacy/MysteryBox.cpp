@@ -13,6 +13,7 @@
 #include "ZombieDirectorSubsystem.h"
 #include "ThrowableComponent.h"
 #include "GobbleGumComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 
 AMysteryBox::AMysteryBox()
 {
@@ -43,6 +44,12 @@ AMysteryBox::AMysteryBox()
     OfferedWeaponMesh->SetVisibility(false);
     OfferedWeaponMesh->PrimaryComponentTick.bCanEverTick = false;
 
+    OfferedWeaponSkeletalMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("OfferedWeaponSkeletalMesh"));
+    OfferedWeaponSkeletalMesh->SetupAttachment(OfferedWeaponMesh);
+    OfferedWeaponSkeletalMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    OfferedWeaponSkeletalMesh->SetVisibility(false);
+    OfferedWeaponSkeletalMesh->PrimaryComponentTick.bCanEverTick = false;
+
     RiseTimelineComponent = CreateDefaultSubobject<UTimelineComponent>(TEXT("RiseTimelineComponent"));
 
     LightBeamVFX = CreateDefaultSubobject<UNiagaraComponent>(TEXT("LightBeamVFX"));
@@ -64,6 +71,11 @@ void AMysteryBox::BeginPlay()
         FOnTimelineFloat ProgressUpdate;
         ProgressUpdate.BindUFunction(this, FName("HandleRiseTimelineProgress"));
         RiseTimelineComponent->AddInterpFloat(RiseCurve, ProgressUpdate);
+        
+        if (RiseTimelineComponent && SpinDuration > 0.f)
+        {
+            RiseTimelineComponent->SetPlayRate(1.0f / SpinDuration);
+        }
     }
 
     CacheWeaponMeshes();
@@ -107,18 +119,31 @@ void AMysteryBox::TryInitialSpawnSetup()
 void AMysteryBox::CacheWeaponMeshes()
 {
     CachedWeaponMeshes.Reset();
+    CachedWeaponSkeletalMeshes.Reset();
+
     for (const TSubclassOf<ABaseWeapon>& WeaponClass : AvailableWeapons)
     {
-        if (WeaponClass)
+        if (!WeaponClass) continue;
+
+        if (const ABaseWeapon* DefaultWeapon = WeaponClass->GetDefaultObject<ABaseWeapon>())
         {
-            if (const ABaseWeapon* DefaultWeapon = WeaponClass->GetDefaultObject<ABaseWeapon>())
+            if (DefaultWeapon->WeaponDataTable && !DefaultWeapon->WeaponRowName.IsNone())
             {
-                if (const UStaticMeshComponent* MeshComp = DefaultWeapon->FindComponentByClass<UStaticMeshComponent>())
+                if (const FWeaponData* RowData = DefaultWeapon->WeaponDataTable->FindRow<FWeaponData>(DefaultWeapon->WeaponRowName, TEXT("BoxCacheMesh")))
                 {
-                    if (UStaticMesh* Mesh = MeshComp->GetStaticMesh())
+                    if (USkeletalMesh* SkelMesh = RowData->WeaponMeshAsset.LoadSynchronous())
                     {
-                        CachedWeaponMeshes.Add(Mesh);
+                        CachedWeaponSkeletalMeshes.Add(SkelMesh);
+                        continue;
                     }
+                }
+            }
+
+            if (const UStaticMeshComponent* MeshComp = DefaultWeapon->FindComponentByClass<UStaticMeshComponent>())
+            {
+                if (UStaticMesh* Mesh = MeshComp->GetStaticMesh())
+                {
+                    CachedWeaponMeshes.Add(Mesh);
                 }
             }
         }
@@ -484,6 +509,7 @@ void AMysteryBox::FinishSpin()
 
     BoxState = EMysteryBoxState::WeaponOffered;
     MARK_PROPERTY_DIRTY_FROM_NAME(AMysteryBox, BoxState, this);
+    HandleBoxStateChanged();
 
     FlushNetDormancy();
     ForceNetUpdate();
@@ -649,10 +675,12 @@ void AMysteryBox::HandleBoxStateChanged()
 
         if (RiseTimelineComponent)
         {
+            RiseTimelineComponent->SetPlayRate(1.0f / FMath::Max(SpinDuration, 0.1f));
             RiseTimelineComponent->PlayFromStart();
         }
 
-        GetWorldTimerManager().SetTimer(TimerHandle_VisualSpinCycle, this, &AMysteryBox::CycleRandomWeaponMesh, 0.07f, true);
+        // یەکەمجار دەست پێ دەکات و خۆی کاتی داهاتوو دیاری دەکات
+        CycleRandomWeaponMesh();
         break;
     }
 
@@ -663,6 +691,8 @@ void AMysteryBox::HandleBoxStateChanged()
         if (RiseCurve && RiseTimelineComponent)
         {
             HandleRiseTimelineProgress(1.0f);
+            RiseTimelineComponent->SetPlayRate(1.0f / FMath::Max(OfferDuration, 0.1f));
+            RiseTimelineComponent->ReverseFromEnd();
         }
         break;
     }
@@ -678,6 +708,7 @@ void AMysteryBox::HandleBoxStateChanged()
 
         if (RiseTimelineComponent)
         {
+            RiseTimelineComponent->SetPlayRate(1.0f / 1.5f);
             RiseTimelineComponent->PlayFromStart();
         }
         break;
@@ -717,13 +748,73 @@ void AMysteryBox::OnRep_OfferedThrowableClass()
 
 void AMysteryBox::CycleRandomWeaponMesh()
 {
-    if (CachedWeaponMeshes.Num() == 0 || !OfferedWeaponMesh) return;
+    const int32 SkelCount = CachedWeaponSkeletalMeshes.Num();
+    const int32 StaticCount = CachedWeaponMeshes.Num();
+    const int32 TotalCount = SkelCount + StaticCount;
 
-    int32 RandomIndex = FMath::RandRange(0, CachedWeaponMeshes.Num() - 1);
-    if (UStaticMesh* Mesh = CachedWeaponMeshes[RandomIndex])
+    if (BoxState != EMysteryBoxState::Spinning || TotalCount == 0 || !OfferedWeaponMesh)
     {
-        OfferedWeaponMesh->SetStaticMesh(Mesh);
+        return;
     }
+
+    int32 RandomIndex = FMath::RandRange(0, TotalCount - 1);
+
+    // ڕێگری لە دووبارەبوونەوەی هەمان مێش دوو جار لەسەر یەک
+    if (TotalCount > 1)
+    {
+        if (RandomIndex < SkelCount && OfferedWeaponSkeletalMesh)
+        {
+            if (CachedWeaponSkeletalMeshes[RandomIndex] == OfferedWeaponSkeletalMesh->GetSkeletalMeshAsset())
+            {
+                RandomIndex = (RandomIndex + 1) % TotalCount;
+            }
+        }
+        else if (RandomIndex >= SkelCount)
+        {
+            if (CachedWeaponMeshes[RandomIndex - SkelCount] == OfferedWeaponMesh->GetStaticMesh())
+            {
+                RandomIndex = (RandomIndex + 1) % TotalCount;
+            }
+        }
+    }
+
+    if (RandomIndex < SkelCount)
+    {
+        if (USkeletalMesh* SkelMesh = CachedWeaponSkeletalMeshes[RandomIndex])
+        {
+            OfferedWeaponMesh->SetStaticMesh(nullptr);
+            OfferedWeaponMesh->SetVisibility(true);
+
+            if (OfferedWeaponSkeletalMesh)
+            {
+                OfferedWeaponSkeletalMesh->SetSkeletalMesh(SkelMesh);
+                OfferedWeaponSkeletalMesh->SetVisibility(true);
+            }
+        }
+    }
+    else
+    {
+        if (UStaticMesh* StatMesh = CachedWeaponMeshes[RandomIndex - SkelCount])
+        {
+            if (OfferedWeaponSkeletalMesh)
+            {
+                OfferedWeaponSkeletalMesh->SetSkeletalMesh(nullptr);
+                OfferedWeaponSkeletalMesh->SetVisibility(false);
+            }
+
+            OfferedWeaponMesh->SetStaticMesh(StatMesh);
+            OfferedWeaponMesh->SetVisibility(true);
+        }
+    }
+
+    float Alpha = 0.0f;
+    if (RiseTimelineComponent)
+    {
+        Alpha = FMath::Clamp(RiseTimelineComponent->GetPlaybackPosition(), 0.0f, 1.0f);
+    }
+
+    const float NextDelay = FMath::Lerp(0.06f, 0.25f, Alpha * Alpha);
+    GetWorldTimerManager().SetTimer(TimerHandle_VisualSpinCycle, this, &AMysteryBox::CycleRandomWeaponMesh, NextDelay, false);
 }
 
 void AMysteryBox::HandleRiseTimelineProgress(float Value)
@@ -740,6 +831,12 @@ void AMysteryBox::UpdateVisuals()
 {
     if (BoxState == EMysteryBoxState::TeddyBear)
     {
+        if (OfferedWeaponSkeletalMesh)
+        {
+            OfferedWeaponSkeletalMesh->SetSkeletalMesh(nullptr);
+            OfferedWeaponSkeletalMesh->SetVisibility(false);
+        }
+
         if (TeddyBearMesh && OfferedWeaponMesh)
         {
             OfferedWeaponMesh->SetStaticMesh(TeddyBearMesh);
@@ -752,8 +849,17 @@ void AMysteryBox::UpdateVisuals()
     {
         if (OfferedThrowableClass && MonkeyBombMesh)
         {
-            OfferedWeaponMesh->SetStaticMesh(MonkeyBombMesh);
-            OfferedWeaponMesh->SetVisibility(true);
+            if (OfferedWeaponSkeletalMesh)
+            {
+                OfferedWeaponSkeletalMesh->SetSkeletalMesh(nullptr);
+                OfferedWeaponSkeletalMesh->SetVisibility(false);
+            }
+
+            if (OfferedWeaponMesh)
+            {
+                OfferedWeaponMesh->SetStaticMesh(MonkeyBombMesh);
+                OfferedWeaponMesh->SetVisibility(true);
+            }
             return;
         }
 
@@ -761,12 +867,41 @@ void AMysteryBox::UpdateVisuals()
         {
             if (const ABaseWeapon* DefaultWeapon = OfferedWeaponClass->GetDefaultObject<ABaseWeapon>())
             {
+                if (DefaultWeapon->WeaponDataTable && !DefaultWeapon->WeaponRowName.IsNone())
+                {
+                    if (const FWeaponData* RowData = DefaultWeapon->WeaponDataTable->FindRow<FWeaponData>(DefaultWeapon->WeaponRowName, TEXT("BoxUpdateVisuals")))
+                    {
+                        if (USkeletalMesh* SkelMesh = RowData->WeaponMeshAsset.LoadSynchronous())
+                        {
+                            if (OfferedWeaponMesh)
+                            {
+                                OfferedWeaponMesh->SetStaticMesh(nullptr);
+                                OfferedWeaponMesh->SetVisibility(true);
+                            }
+                            if (OfferedWeaponSkeletalMesh)
+                            {
+                                OfferedWeaponSkeletalMesh->SetSkeletalMesh(SkelMesh);
+                                OfferedWeaponSkeletalMesh->SetVisibility(true);
+                            }
+                            return;
+                        }
+                    }
+                }
+
                 if (const UStaticMeshComponent* MeshComp = DefaultWeapon->FindComponentByClass<UStaticMeshComponent>())
                 {
                     if (UStaticMesh* Mesh = MeshComp->GetStaticMesh())
                     {
-                        OfferedWeaponMesh->SetStaticMesh(Mesh);
-                        OfferedWeaponMesh->SetVisibility(true);
+                        if (OfferedWeaponSkeletalMesh)
+                        {
+                            OfferedWeaponSkeletalMesh->SetSkeletalMesh(nullptr);
+                            OfferedWeaponSkeletalMesh->SetVisibility(false);
+                        }
+                        if (OfferedWeaponMesh)
+                        {
+                            OfferedWeaponMesh->SetStaticMesh(Mesh);
+                            OfferedWeaponMesh->SetVisibility(true);
+                        }
                         return;
                     }
                 }
@@ -776,6 +911,7 @@ void AMysteryBox::UpdateVisuals()
 
     if (BoxState == EMysteryBoxState::Idle || BoxState == EMysteryBoxState::Cooldown)
     {
-        if (OfferedWeaponMesh) OfferedWeaponMesh->SetVisibility(false);
+        if (OfferedWeaponMesh) OfferedWeaponMesh->SetVisibility(false, true);
+        if (OfferedWeaponSkeletalMesh) OfferedWeaponSkeletalMesh->SetVisibility(false);
     }
 }
