@@ -784,7 +784,8 @@ void AMysteryBox::CycleRandomWeaponMesh()
 
     if (RandomIndex < SkelCount)
     {
-        if (USkeletalMesh* SkelMesh = CachedWeaponSkeletalMeshes[RandomIndex])
+        USkeletalMesh* SkelMesh = CachedWeaponSkeletalMeshes[RandomIndex];
+        if (IsValid(SkelMesh))
         {
             OfferedWeaponMesh->SetStaticMesh(nullptr);
             OfferedWeaponMesh->SetVisibility(true);
@@ -798,7 +799,8 @@ void AMysteryBox::CycleRandomWeaponMesh()
     }
     else
     {
-        if (UStaticMesh* StatMesh = CachedWeaponMeshes[RandomIndex - SkelCount])
+        UStaticMesh* StatMesh = CachedWeaponMeshes[RandomIndex - SkelCount];
+        if (IsValid(StatMesh))
         {
             if (OfferedWeaponSkeletalMesh)
             {

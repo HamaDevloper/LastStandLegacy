@@ -15,7 +15,6 @@ class AMysteryBoxSpawnPoint;
 class USoundBase;
 class UNiagaraComponent;
 class UCurveFloat;
-class UNiagaraComponent;
 
 UENUM(BlueprintType)
 enum class EMysteryBoxState : uint8
@@ -99,6 +98,7 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
     TObjectPtr<USkeletalMeshComponent> OfferedWeaponSkeletalMesh;
 
+    UPROPERTY()
     TArray<TObjectPtr<USkeletalMesh>> CachedWeaponSkeletalMeshes;
 
     UPROPERTY()
@@ -177,6 +177,7 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
     TObjectPtr<UNiagaraComponent> LightBeamVFX;
 
+    UPROPERTY()
     TArray<TObjectPtr<UStaticMesh>> CachedWeaponMeshes;
 
 protected:
