@@ -6,6 +6,7 @@
 #include "Sound/SoundBase.h"
 #include "MeleeDamageType.h"
 #include "Engine/DamageEvents.h"
+#include "Engine/OverlapResult.h"
 #include "Kismet/GameplayStatics.h"
 #include "Net/UnrealNetwork.h"
 #include "Net/Core/PushModel/PushModel.h"
@@ -28,7 +29,7 @@ ABarrel::ABarrel()
     RootComponent = BarrelMesh;
     BarrelMesh->SetMobility(EComponentMobility::Static);
     BarrelMesh->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
-    BarrelMesh->SetCollisionObjectType(ECC_WorldDynamic); // بۆ chain reaction لەگەڵ barrel ی تر
+    BarrelMesh->SetCollisionObjectType(ECC_WorldDynamic);
     BarrelMesh->PrimaryComponentTick.bCanEverTick = false;
 
     ExplosionDamageType = UDamageType::StaticClass();
@@ -77,17 +78,10 @@ float ABarrel::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent, A
         CachedPC = PC;
     }
 
-    // ئەگەر بەرمیلێکی تر ئەم بەرمیلەی تەقاندبێتەوە (Chain Reaction)
+    // ئەگەر بەرمیلێکی تر ئەم بەرمیلەی تەقاندبێتەوە (Chain Reaction)، یەکسەر بتەقێتەوە
     if (DamageCauser && DamageCauser->IsA<ABarrel>())
     {
-        if (ChainReactionDelay <= 0.f)
-        {
-            Explode();
-        }
-        else
-        {
-            StartBurn(ChainReactionDelay);
-        }
+        Explode();
         return ActualDamage;
     }
 
@@ -117,23 +111,23 @@ float ABarrel::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent, A
 
     if (HitsTaken >= HitsToExplode)
     {
-        Explode(); 
+        Explode(); // گوللەی دووەم: یەکسەر دەتەقێتەوە
     }
     else if (BarrelState == EBarrelState::Idle)
     {
-        StartBurn(BurnTime); 
+        StartBurn(); // گوللەی یەکەم: ئاگر دەگرێت
     }
 
     return ActualDamage;
 }
 
-void ABarrel::StartBurn(float CustomBurnTime)
+void ABarrel::StartBurn()
 {
     UWorld* World = GetWorld();
     if (!World || !HasAuthority()) return;
 
     World->GetTimerManager().ClearTimer(BarrelTimer);
-    World->GetTimerManager().SetTimer(BarrelTimer, this, &ABarrel::Explode, CustomBurnTime, false);
+    World->GetTimerManager().SetTimer(BarrelTimer, this, &ABarrel::Explode, BurnTime, false);
 
     SetBarrelState(EBarrelState::Burning);
 }
@@ -150,7 +144,6 @@ void ABarrel::Explode()
     Multicast_PlayExplosionEffects();
 
     AHamaPlayerController* PC = CachedPC.Get();
-    AHamaPlayerState* PS = PC ? PC->GetPlayerState<AHamaPlayerState>() : nullptr;
 
     // کەمێک سەرووتر لە زەوی بۆ ئەوەی Trace بەر زەوی نەکەوێت
     const FVector Origin = GetActorLocation() + FVector(0.f, 0.f, 30.f);
@@ -211,18 +204,12 @@ void ABarrel::Explode()
 
         const bool bIsZombie = HitActor->IsA<AZombie>();
 
-        // بۆ زۆمبی PC دەنێرین تا Kill بۆ یاریزان بنووسرێت؛
+        // بۆ زۆمبی PC دەنێرین تا زۆمبییەکە خۆی پۆینت و Kill بنووسێت؛
         // بۆ خۆت و هاوڕێکانت nullptr دەنێرین تا Friendly Fire ڕێگری لە Damage نەکات
         AController* DamageInstigator = bIsZombie ? PC : nullptr;
 
-        const float AppliedDamage = UGameplayStatics::ApplyPointDamage(
+        UGameplayStatics::ApplyPointDamage(
             HitActor, FinalDamage, HitDir, HitInfo, DamageInstigator, this, ExplosionDamageType);
-
-        // تەنها ئەگەر زۆمبییەکە زیندوو بووبێت و Damage ـی خواردبێت Point دەدرێت
-        if (bIsZombie && PS && AppliedDamage > 0.f)
-        {
-            PS->AddPoints(PointsPerZombieHit);
-        }
     }
 
     SetLifeSpan(3.f);
@@ -234,10 +221,9 @@ void ABarrel::SetBarrelState(EBarrelState NewState)
 
     BarrelState = NewState;
     MARK_PROPERTY_DIRTY_FROM_NAME(ABarrel, BarrelState, this);
-
     FlushNetDormancy();
-    ForceNetUpdate();
 
+    // OnRep لەسەر listen-server host ڕاناکات
     HandleBarrelStateChanged();
 }
 
@@ -257,7 +243,7 @@ void ABarrel::HandleBarrelStateChanged()
                 BurnVFX,
                 BarrelMesh,
                 NAME_None,
-                FVector(0.f, 0.f, 40.f), // شوێنی سەری بەرمیلەکە
+                FVector(0.f, 0.f, 40.f),
                 FRotator::ZeroRotator,
                 EAttachLocation::SnapToTarget,
                 true
@@ -267,7 +253,6 @@ void ABarrel::HandleBarrelStateChanged()
         {
             ActiveBurnAudio = UGameplayStatics::SpawnSoundAttached(BurnSound, BarrelMesh);
         }
-        OnBarrelStartBurn();
         break;
 
     case EBarrelState::Exploded:
@@ -299,8 +284,6 @@ void ABarrel::Multicast_PlayExplosionEffects_Implementation()
     {
         UGameplayStatics::PlaySoundAtLocation(this, ExplosionSound, GetActorLocation());
     }
-
-    OnBarrelExplode();
 }
 
 void ABarrel::StopBurnEffects()

@@ -50,10 +50,6 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Barrel|Setting", meta = (ClampMin = "0.1"))
     float BurnTime = 5.f;
 
-    // کاتی چاوەڕوانی بۆ تەقینەوەی زنجیرەیی کاتێک بەرمیلێکی تر دەیتەقێنێتەوە
-    UPROPERTY(EditDefaultsOnly, Category = "Barrel|Setting", meta = (ClampMin = "0.0"))
-    float ChainReactionDelay = 0.2f;
-
     UPROPERTY(EditDefaultsOnly, Category = "Barrel|Setting", meta = (ClampMin = "0"))
     float DamageRadius = 400.f;
 
@@ -67,11 +63,9 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Barrel|Setting")
     TSubclassOf<UDamageType> ExplosionDamageType;
 
+    // هەر DamageType ـێک لێرە دابنرێت (وەک Grenade یان Monkey) بەرمیلەکە یەکسەر دەتەقێنێتەوە
     UPROPERTY(EditDefaultsOnly, Category = "Barrel|Setting")
     TArray<TSubclassOf<UDamageType>> InstantExplodeDamageTypes;
-
-    UPROPERTY(EditDefaultsOnly, Category = "Barrel|Points", meta = (ClampMin = "0"))
-    int32 PointsPerZombieHit = 10;
 
     // --- VFX & Audio ---
     UPROPERTY(EditDefaultsOnly, Category = "Barrel|Effects")
@@ -86,13 +80,6 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Barrel|Effects")
     TObjectPtr<USoundBase> ExplosionSound;
 
-    // بۆ هەر کارێکی زیادە لە Blueprint (وەک Camera Shake یان Decal)
-    UFUNCTION(BlueprintImplementableEvent, Category = "Barrel|Events")
-    void OnBarrelStartBurn();
-
-    UFUNCTION(BlueprintImplementableEvent, Category = "Barrel|Events")
-    void OnBarrelExplode();
-
     // --- Replication & State ---
     UPROPERTY(ReplicatedUsing = OnRep_BarrelState, BlueprintReadOnly, Category = "Barrel|State")
     EBarrelState BarrelState = EBarrelState::Idle;
@@ -106,7 +93,7 @@ protected:
     void SetBarrelState(EBarrelState NewState);
     void HandleBarrelStateChanged();
 
-    void StartBurn(float CustomBurnTime);
+    void StartBurn();
     void Explode();
     void StopBurnEffects();
 
