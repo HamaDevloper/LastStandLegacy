@@ -189,7 +189,7 @@ protected:
     TObjectPtr<UStaticMesh> MonkeyBombMesh;
 
     UPROPERTY(EditDefaultsOnly, Category = "MysteryBox|Throwable", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float MonkeyBombChance = 0.12f; // چانسی دەرچوونی مەیموون (12%)
+    float MonkeyBombChance = 0.12f; 
 
     UPROPERTY(ReplicatedUsing = OnRep_OfferedThrowableClass, BlueprintReadOnly, Category = "MysteryBox")
     TSubclassOf<AActor> OfferedThrowableClass;
