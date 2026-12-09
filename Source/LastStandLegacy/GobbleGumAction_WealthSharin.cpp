@@ -21,14 +21,15 @@ void UGobbleGumAction_WealthSharin::ActivateAction_Implementation(ACharacter* Ch
 
     World->GetTimerManager().ClearTimer(WealthSharinTimer);
 
+    TWeakObjectPtr<ACharacter> WeakCharacter(CharacterOwner);
     const float GumDuration = 120.0f;
     World->GetTimerManager().SetTimer(
         WealthSharinTimer,
-        FTimerDelegate::CreateWeakLambda(this, [this, CharacterOwner]()
+        FTimerDelegate::CreateWeakLambda(this, [this, WeakCharacter]()
             {
-                if (IsValid(CharacterOwner))
+                if (ACharacter* Char = WeakCharacter.Get())
                 {
-                    NotifyActionFinished(CharacterOwner);
+                    NotifyActionFinished(Char);
                 }
             }),
         GumDuration,

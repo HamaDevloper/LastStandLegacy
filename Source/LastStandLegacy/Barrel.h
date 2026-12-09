@@ -86,9 +86,7 @@ protected:
 
     UFUNCTION()
     void OnRep_BarrelState();
-
-    UFUNCTION(NetMulticast, Unreliable)
-    void Multicast_PlayExplosionEffects();
+    void PlayExplosionEffects();
 
     void SetBarrelState(EBarrelState NewState);
     void HandleBarrelStateChanged();

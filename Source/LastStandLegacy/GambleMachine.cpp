@@ -189,7 +189,7 @@ void AGambleMachine::GivePrize(AHama* ClaimingPlayer)
         PrizePoints = 2500;
     }
 
-   PS->AddPoints(PrizePoints, true, false);
+   PS->AddPoints(PrizePoints, false, false);
 
     StartCooldown();
 }

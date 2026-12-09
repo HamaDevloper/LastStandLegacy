@@ -20,14 +20,14 @@ ABarrel::ABarrel()
     bReplicates = true;
 
     SetReplicatingMovement(false);
-    NetDormancy = DORM_DormantAll;
+    NetDormancy = DORM_Initial;
 
-    SetNetUpdateFrequency(10.f);
-    SetMinNetUpdateFrequency(2.f);
+    SetNetUpdateFrequency(1.f);
+    SetMinNetUpdateFrequency(0.5f);
 
     BarrelMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("BaseMesh"));
     RootComponent = BarrelMesh;
-    BarrelMesh->SetMobility(EComponentMobility::Static);
+    BarrelMesh->SetMobility(EComponentMobility::Movable);
     BarrelMesh->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
     BarrelMesh->SetCollisionObjectType(ECC_WorldDynamic);
     BarrelMesh->PrimaryComponentTick.bCanEverTick = false;
@@ -139,13 +139,10 @@ void ABarrel::Explode()
 
     World->GetTimerManager().ClearTimer(BarrelTimer);
 
-    // پێش damage دابنرێت، بۆ ئەوەی chain reaction نەبێتە loop
     SetBarrelState(EBarrelState::Exploded);
-    Multicast_PlayExplosionEffects();
 
     AHamaPlayerController* PC = CachedPC.Get();
 
-    // کەمێک سەرووتر لە زەوی بۆ ئەوەی Trace بەر زەوی نەکەوێت
     const FVector Origin = GetActorLocation() + FVector(0.f, 0.f, 30.f);
 
     FCollisionObjectQueryParams ObjParams;
@@ -165,13 +162,15 @@ void ABarrel::Explode()
         Params
     );
 
+    const FCollisionObjectQueryParams WallObjParams(ECC_WorldStatic);
+
     TSet<AActor*> AlreadyHit;
     AlreadyHit.Reserve(Overlaps.Num());
 
     for (const FOverlapResult& Overlap : Overlaps)
     {
         AActor* HitActor = Overlap.GetActor();
-        if (!HitActor || HitActor == this) continue;
+        if (!IsValid(HitActor) || HitActor == this) continue; // پاراستن لە Pointerـی سڕاوە لە کاتی Chain Reaction
 
         bool bAlreadyInSet = false;
         AlreadyHit.Add(HitActor, &bAlreadyInSet);
@@ -179,9 +178,9 @@ void ABarrel::Explode()
 
         const FVector TargetLoc = HitActor->GetActorLocation() + FVector(0.f, 0.f, 30.f);
 
-        // پشکنینی دیوار (Wall Occlusion)
+        // پشکنینی دیوار بە Object Type تا تەنها WorldStatic بگرێت و زۆمبی نەبێتە قەڵغان
         FHitResult WallHit;
-        if (World->LineTraceSingleByChannel(WallHit, Origin, TargetLoc, ECC_Visibility, Params))
+        if (World->LineTraceSingleByObjectType(WallHit, Origin, TargetLoc, WallObjParams, Params))
         {
             if (WallHit.GetActor() && WallHit.GetActor() != HitActor)
             {
@@ -189,7 +188,6 @@ void ABarrel::Explode()
             }
         }
 
-        // کەمکردنەوەی Damage بەپێی دووری
         const float Distance = FVector::Dist(Origin, TargetLoc);
         const float Alpha = DamageRadius > 0.f ? FMath::Clamp(1.f - (Distance / DamageRadius), 0.f, 1.f) : 1.f;
         const float FinalDamage = BaseDamage * FMath::Lerp(MinDamageFactor, 1.f, Alpha);
@@ -203,10 +201,10 @@ void ABarrel::Explode()
         HitInfo.bBlockingHit = true;
 
         const bool bIsZombie = HitActor->IsA<AZombie>();
+        const bool bIsBarrel = HitActor->IsA<ABarrel>();
 
-        // بۆ زۆمبی PC دەنێرین تا زۆمبییەکە خۆی پۆینت و Kill بنووسێت؛
-        // بۆ خۆت و هاوڕێکانت nullptr دەنێرین تا Friendly Fire ڕێگری لە Damage نەکات
-        AController* DamageInstigator = bIsZombie ? PC : nullptr;
+        // بۆ زۆمبی و بەرمیلی تریش PC دەنێرین تا پۆینتی Chain Reaction ون نەبێت
+        AController* DamageInstigator = (bIsZombie || bIsBarrel) ? PC : nullptr;
 
         UGameplayStatics::ApplyPointDamage(
             HitActor, FinalDamage, HitDir, HitInfo, DamageInstigator, this, ExplosionDamageType);
@@ -219,11 +217,13 @@ void ABarrel::SetBarrelState(EBarrelState NewState)
 {
     if (BarrelState == NewState) return;
 
+    FlushNetDormancy(); // ١. بەخەبەرهێنانەوە لە DORM_Initial / DormantAll
+
     BarrelState = NewState;
     MARK_PROPERTY_DIRTY_FROM_NAME(ABarrel, BarrelState, this);
-    FlushNetDormancy();
 
-    // OnRep لەسەر listen-server host ڕاناکات
+    ForceNetUpdate(); // ٢. ناردنی دەستبەجێ لە فرەیمی داهاتوودا (بێ چاوەڕێکردنی 10Hz)
+
     HandleBarrelStateChanged();
 }
 
@@ -237,21 +237,24 @@ void ABarrel::HandleBarrelStateChanged()
     switch (BarrelState)
     {
     case EBarrelState::Burning:
-        if (BurnVFX && !ActiveBurnVFX)
+        if (GetNetMode() != NM_DedicatedServer)
         {
-            ActiveBurnVFX = UNiagaraFunctionLibrary::SpawnSystemAttached(
-                BurnVFX,
-                BarrelMesh,
-                NAME_None,
-                FVector(0.f, 0.f, 40.f),
-                FRotator::ZeroRotator,
-                EAttachLocation::SnapToTarget,
-                true
-            );
-        }
-        if (BurnSound && !ActiveBurnAudio)
-        {
-            ActiveBurnAudio = UGameplayStatics::SpawnSoundAttached(BurnSound, BarrelMesh);
+            if (BurnVFX && !ActiveBurnVFX)
+            {
+                ActiveBurnVFX = UNiagaraFunctionLibrary::SpawnSystemAttached(
+                    BurnVFX,
+                    BarrelMesh,
+                    NAME_None,
+                    FVector(0.f, 0.f, 40.f),
+                    FRotator::ZeroRotator,
+                    EAttachLocation::SnapToTarget,
+                    true
+                );
+            }
+            if (BurnSound && !ActiveBurnAudio)
+            {
+                ActiveBurnAudio = UGameplayStatics::SpawnSoundAttached(BurnSound, BarrelMesh);
+            }
         }
         break;
 
@@ -259,6 +262,7 @@ void ABarrel::HandleBarrelStateChanged()
         StopBurnEffects();
         BarrelMesh->SetVisibility(false);
         BarrelMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        PlayExplosionEffects(); 
         break;
 
     default:
@@ -266,7 +270,7 @@ void ABarrel::HandleBarrelStateChanged()
     }
 }
 
-void ABarrel::Multicast_PlayExplosionEffects_Implementation()
+void ABarrel::PlayExplosionEffects()
 {
     if (GetNetMode() == NM_DedicatedServer) return;
 

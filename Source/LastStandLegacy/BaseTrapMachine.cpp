@@ -137,18 +137,26 @@ void ABaseTrapMachine::SetTrapState_Server(ETrapMachineState NewState)
 {
     if (!HasAuthority() || TrapState == NewState) return;
 
-    TrapState = NewState;
-    MARK_PROPERTY_DIRTY_FROM_NAME(ABaseTrapMachine, TrapState, this);
-
-    if (TrapState == ETrapMachineState::Ready || TrapState == ETrapMachineState::Off)
+    // ١. سەرەتا بەخەبەرهێنانەوە پێش گۆڕینی گۆڕاوەکە
+    if (NewState == ETrapMachineState::Ready || NewState == ETrapMachineState::Off)
     {
         FlushNetDormancy();
-        SetNetDormancy(DORM_DormantAll);
     }
     else
     {
         SetNetDormancy(DORM_Awake);
         FlushNetDormancy();
+    }
+
+    // ٢. ئێستا گۆڕینی نرخەکە و نیشانەکردنی Dirty
+    TrapState = NewState;
+    MARK_PROPERTY_DIRTY_FROM_NAME(ABaseTrapMachine, TrapState, this);
+    ForceNetUpdate();
+
+    // ٣. ئەگەر گەڕایەوە سەر Ready یان Off، بیخەوە سەر DormantAll
+    if (TrapState == ETrapMachineState::Ready || TrapState == ETrapMachineState::Off)
+    {
+        SetNetDormancy(DORM_DormantAll);
     }
 
     OnRep_TrapState();
