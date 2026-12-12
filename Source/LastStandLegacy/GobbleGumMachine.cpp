@@ -115,9 +115,8 @@ bool AGobbleGumMachine::CanInteract(AHama* InteractingPlayer)
 bool AGobbleGumMachine::Client_PreInteract(AHama* InteractingPlayer)
 {
     if (!InteractingPlayer || !CanInteract(InteractingPlayer)) return false;
+    if (!IsWithinRange(InteractingPlayer, this)) return false;
 
-    const float DistSq = FVector::DistSquared(GetActorLocation(), InteractingPlayer->GetActorLocation());
-    if (DistSq > FMath::Square(InteractionDistance)) return false;
 
     if (MachineState == EGobbleGumMachineState::Idle)
     {
@@ -148,9 +147,7 @@ bool AGobbleGumMachine::Client_PreInteract(AHama* InteractingPlayer)
 void AGobbleGumMachine::Interact(AHama* InteractingPlayer)
 {
     if (!HasAuthority() || !InteractingPlayer || !CanInteract(InteractingPlayer)) return;
-
-    const float DistSq = FVector::DistSquared(GetActorLocation(), InteractingPlayer->GetActorLocation());
-    if (DistSq > FMath::Square(InteractionDistance)) return;
+    if (!IsWithinRange(InteractingPlayer, this)) return;
 
     if (MachineState == EGobbleGumMachineState::Idle)
     {

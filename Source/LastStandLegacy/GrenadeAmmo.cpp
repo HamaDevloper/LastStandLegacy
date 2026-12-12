@@ -61,10 +61,7 @@ bool AGrenadeAmmo::CanInteract(AHama* InteractingPlayer)
 bool AGrenadeAmmo::Client_PreInteract(AHama* InteractingPlayer)
 {
     if (!InteractingPlayer || !CanInteract(InteractingPlayer)) return false;
-
-    constexpr float MaxDistSq = 250.f * 250.f;
-    const float DistanceSq = FVector::DistSquared(InteractingPlayer->GetActorLocation(), GetActorLocation());
-    if (DistanceSq > MaxDistSq) return false;
+    if (!IsWithinRange(InteractingPlayer, this)) return false;
 
     AHamaPlayerState* PS = InteractingPlayer->GetPlayerState<AHamaPlayerState>();
     if (!PS) return false;
@@ -91,10 +88,7 @@ bool AGrenadeAmmo::Client_PreInteract(AHama* InteractingPlayer)
 void AGrenadeAmmo::Interact(AHama* InteractingPlayer)
 {
     if (!HasAuthority() || !CanInteract(InteractingPlayer)) return;
-
-    constexpr float MaxDistSq = 250.f * 250.f;
-    const float DistanceSq = FVector::DistSquared(InteractingPlayer->GetActorLocation(), GetActorLocation());
-    if (DistanceSq > MaxDistSq) return;
+    if (!IsWithinRange(InteractingPlayer, this)) return;
 
     UThrowableComponent* ThrowableComp = InteractingPlayer->GetThrowableComponent();
     if (!ThrowableComp) return;

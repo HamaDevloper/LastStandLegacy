@@ -87,9 +87,7 @@ bool ABasePerk::CanInteract(AHama* InteractingPlayer)
 bool ABasePerk::Client_PreInteract(AHama* InteractingPlayer)
 {
     if (!InteractingPlayer || !CanInteract(InteractingPlayer)) return false;
-
-    const float DistSq = FVector::DistSquared(GetActorLocation(), InteractingPlayer->GetActorLocation());
-    if (DistSq > MaxInteractDistanceSq) return false;
+    if (!IsWithinRange(InteractingPlayer, this)) return false;
 
     ALastStandLegacyGameState* GS = GetWorld()->GetGameState<ALastStandLegacyGameState>();
     if (!GS) return false;
@@ -125,8 +123,7 @@ void ABasePerk::Interact(AHama* InteractingPlayer)
     ALastStandLegacyGameState* GS = GetWorld()->GetGameState<ALastStandLegacyGameState>();
     if (!GS) return;
 
-    const float DistSq = FVector::DistSquared(GetActorLocation(), InteractingPlayer->GetActorLocation());
-    if (DistSq > MaxInteractDistanceSq) return;
+    if (!IsWithinRange(InteractingPlayer, this)) return;
 
     const bool bIsSoloQuickRevive = (PerkID == FName("QuickRevive") && GS->bIsSoloMatch);
     if (!bIsSoloQuickRevive && !GS->bIsPowerOn) return;
@@ -143,11 +140,12 @@ void ABasePerk::Interact(AHama* InteractingPlayer)
         SoloUsesLeftForQuickRevive--;
         if (SoloUsesLeftForQuickRevive <= 0)
         {
+            FlushNetDormancy();
+
             bIsDepleted = true;
             MARK_PROPERTY_DIRTY_FROM_NAME(ABasePerk, bIsDepleted, this);
 
             OnRep_IsDepleted();
-            FlushNetDormancy();
         }
     }
 }

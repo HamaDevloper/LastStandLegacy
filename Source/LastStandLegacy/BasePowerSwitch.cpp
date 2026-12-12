@@ -63,17 +63,8 @@ bool ABasePowerSwitch::CanInteract(AHama* InteractingPlayer)
 
 bool ABasePowerSwitch::Client_PreInteract(AHama* InteractingPlayer)
 {
-    if (!InteractingPlayer || !CanInteract(InteractingPlayer))
-    {
-        return false;
-    }
-
-    constexpr float MaxDistSq = 250.0f * 250.0f;
-    const float DistSq = FVector::DistSquared(GetActorLocation(), InteractingPlayer->GetActorLocation());
-    if (DistSq > MaxDistSq)
-    {
-        return false;
-    }
+    if (!InteractingPlayer || !CanInteract(InteractingPlayer)) return false;
+    if (!IsWithinRange(InteractingPlayer, this)) return false;
 
     return true;
 }
@@ -81,10 +72,9 @@ bool ABasePowerSwitch::Client_PreInteract(AHama* InteractingPlayer)
 void ABasePowerSwitch::Interact(AHama* InteractingPlayer)
 {
     if (!InteractingPlayer || !HasAuthority() || !CanInteract(InteractingPlayer)) return;
+    if (!IsWithinRange(InteractingPlayer, this)) return
 
-    constexpr float MaxDistSq = 250.0f * 250.0f;
-    const float DistSq = FVector::DistSquared(GetActorLocation(), InteractingPlayer->GetActorLocation());
-    if (DistSq > MaxDistSq) return;
+    FlushNetDormancy();
 
     bIsSwitchedOn = true;
     MARK_PROPERTY_DIRTY_FROM_NAME(ABasePowerSwitch, bIsSwitchedOn, this);
@@ -97,7 +87,6 @@ void ABasePowerSwitch::Interact(AHama* InteractingPlayer)
         }
     }
 
-    FlushNetDormancy();
     ForceNetUpdate();
     SetNetDormancy(DORM_DormantAll);
 

@@ -61,9 +61,7 @@ bool AGambleMachine::CanInteract(AHama* InteractingPlayer)
 bool AGambleMachine::Client_PreInteract(AHama* InteractingPlayer)
 {
     if (!IsValid(InteractingPlayer) || !CanInteract(InteractingPlayer)) return false;
-
-    const float DisSq = FVector::DistSquared(GetActorLocation(), InteractingPlayer->GetActorLocation());
-    if (DisSq > FMath::Square(250)) return false;
+    if (!IsWithinRange(InteractingPlayer, this)) return false;
 
     if (MachineState == EGambleState::Idle)
     {
@@ -83,9 +81,7 @@ bool AGambleMachine::Client_PreInteract(AHama* InteractingPlayer)
 void AGambleMachine::Interact(AHama* InteractingPlayer)
 {
     if (!IsValid(InteractingPlayer) || !CanInteract(InteractingPlayer)) return;
-
-    const float DisSq = FVector::DistSquared(GetActorLocation(), InteractingPlayer->GetActorLocation());
-    if (DisSq > FMath::Square(250)) return;
+    if (!IsWithinRange(InteractingPlayer, this)) return;
 
     if (MachineState == EGambleState::Idle)
     {
@@ -108,12 +104,13 @@ void AGambleMachine::StartGamble(AHama* Gambler)
     UWorld* World = GetWorld();
     if (!World) return;
 
+    FlushNetDormancy();
+
     MachineState = EGambleState::Gambling;
     CurrentGambler = Gambler;
     MARK_PROPERTY_DIRTY_FROM_NAME(AGambleMachine, MachineState, this);
     MARK_PROPERTY_DIRTY_FROM_NAME(AGambleMachine, CurrentGambler, this);
 
-    FlushNetDormancy();
     ForceNetUpdate();
 
     if (Gambler->IsLocallyControlled())
@@ -137,10 +134,11 @@ void AGambleMachine::FinishGamble()
         return;
     }
 
+    FlushNetDormancy();
+
     MachineState = EGambleState::Ready;
     MARK_PROPERTY_DIRTY_FROM_NAME(AGambleMachine, MachineState, this);
-
-    FlushNetDormancy();
+   
     ForceNetUpdate();
 
     World->GetTimerManager().ClearTimer(EndGambleTimer);
@@ -205,12 +203,13 @@ void AGambleMachine::StartCooldown()
         return;
     }
 
+    FlushNetDormancy();
+
     MachineState = EGambleState::CoolDown;
     CurrentGambler = nullptr;
     MARK_PROPERTY_DIRTY_FROM_NAME(AGambleMachine, MachineState, this);
     MARK_PROPERTY_DIRTY_FROM_NAME(AGambleMachine, CurrentGambler, this);
 
-    FlushNetDormancy();
     ForceNetUpdate();
 
     if (GetNetMode() != NM_DedicatedServer)
@@ -226,13 +225,14 @@ void AGambleMachine::StartCooldown()
 void AGambleMachine::ResetGambleMachine()
 {
     if (!HasAuthority()) return;
-
+    
+    FlushNetDormancy();
+    
     MachineState = EGambleState::Idle;
     CurrentGambler = nullptr;
     MARK_PROPERTY_DIRTY_FROM_NAME(AGambleMachine, MachineState, this);
     MARK_PROPERTY_DIRTY_FROM_NAME(AGambleMachine, CurrentGambler, this);
 
-    FlushNetDormancy();
     ForceNetUpdate();
 
     UWorld* World = GetWorld();

@@ -77,13 +77,8 @@ bool ABaseTrapMachine::CanInteract(AHama* InteractingPlayer)
 
 bool ABaseTrapMachine::Client_PreInteract(AHama* InteractingPlayer)
 {
-    if (!IsValid(InteractingPlayer) || !InteractingPlayer->SetCanInteract())
-    {
-        return false;
-    }
-
-    const float DistSq = FVector::DistSquared(GetActorLocation(), InteractingPlayer->GetActorLocation());
-    if (DistSq > FMath::Square(250.0f)) return false;
+    if (!IsValid(InteractingPlayer) || !InteractingPlayer->SetCanInteract())    return false;
+    if (!IsWithinRange(InteractingPlayer, this)) return false;
 
     const int32 Cost = GetCurrentCost(InteractingPlayer);
     if (AHamaPlayerState* PS = InteractingPlayer->GetPlayerState<AHamaPlayerState>())
@@ -103,13 +98,8 @@ bool ABaseTrapMachine::Client_PreInteract(AHama* InteractingPlayer)
 
 void ABaseTrapMachine::Interact(AHama* InteractingPlayer)
 {
-    if (!InteractingPlayer || !HasAuthority() || !CanInteract(InteractingPlayer))
-    {
-        return;
-    }
-
-    const float DistSq = FVector::DistSquared(GetActorLocation(), InteractingPlayer->GetActorLocation());
-    if (DistSq > FMath::Square(250.0f)) return;
+    if (!InteractingPlayer || !HasAuthority() || !CanInteract(InteractingPlayer)) return;
+    if (!IsWithinRange(InteractingPlayer, this)) return;
 
     const int32 Cost = GetCurrentCost(InteractingPlayer);
     AHamaPlayerState* PS = InteractingPlayer->GetPlayerState<AHamaPlayerState>();

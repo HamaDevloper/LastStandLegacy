@@ -111,10 +111,7 @@ bool APackAPunchMachine::CanInteract(AHama* InteractingPlayer)
 bool APackAPunchMachine::Client_PreInteract(AHama* InteractingPlayer)
 {
     if (!IsValid(InteractingPlayer) || !CanInteract(InteractingPlayer)) return false;
-
-    constexpr float MaxInteractDistSq = 250.0f * 250.0f;
-    const float DistSq = FVector::DistSquared(GetActorLocation(), InteractingPlayer->GetActorLocation());
-    if (DistSq > MaxInteractDistSq) return false; 
+    if (!IsWithinRange(InteractingPlayer, this)) return false;
 
     if (MachineState == EPaPState::Idle)
     {
@@ -149,10 +146,7 @@ void APackAPunchMachine::Interact(AHama* InteractingPlayer)
 {
     if (!HasAuthority() || !IsValid(InteractingPlayer)) return;
     if (!CanInteract(InteractingPlayer)) return;
-
-    constexpr float MaxInteractDistSq = 250.0f * 250.0f;
-    const float DistSq = FVector::DistSquared(GetActorLocation(), InteractingPlayer->GetActorLocation());
-    if (DistSq > MaxInteractDistSq) return;
+    if (!IsWithinRange(InteractingPlayer, this)) return;
 
     if (MachineState == EPaPState::Idle)
     {
@@ -308,6 +302,8 @@ void APackAPunchMachine::StartUpgradeProcess(AHama* InteractingPlayer)
         PS->RemovePoints(Cost);
     }
 
+    FlushNetDormancy();
+
     CurrentOwnerPlayer = InteractingPlayer;
     RawWeaponClass = CurrentWeapon->GetClass();
     UpgradedWeaponClass = NextClass;
@@ -320,8 +316,7 @@ void APackAPunchMachine::StartUpgradeProcess(AHama* InteractingPlayer)
     MARK_PROPERTY_DIRTY_FROM_NAME(APackAPunchMachine, RawWeaponClass, this);
     MARK_PROPERTY_DIRTY_FROM_NAME(APackAPunchMachine, UpgradedWeaponClass, this);
     MARK_PROPERTY_DIRTY_FROM_NAME(APackAPunchMachine, MachineState, this);
-
-    FlushNetDormancy();
+   
     ForceNetUpdate();
 
     OnRep_PapMachineState();
@@ -345,12 +340,12 @@ void APackAPunchMachine::CompleteUpgradeProcess()
         return;
     }
 
-    MachineState = EPaPState::ReadyForPickup;
-
     FlushNetDormancy();
-    ForceNetUpdate();
 
+    MachineState = EPaPState::ReadyForPickup;
     MARK_PROPERTY_DIRTY_FROM_NAME(APackAPunchMachine, MachineState, this);
+   
+    ForceNetUpdate();
 
     OnRep_PapMachineState();
 
@@ -392,19 +387,21 @@ void APackAPunchMachine::ResetMachineState()
         CurrentOwnerPlayer->SetCurrentlyUpgradingWeaponClass(nullptr);
     }
 
-    MachineState = EPaPState::Idle;
-    CurrentOwnerPlayer = nullptr;
-    RawWeaponClass = nullptr;
-    UpgradedWeaponClass = nullptr;
-
     FlushNetDormancy();
-    ForceNetUpdate();
-    SetNetDormancy(DORM_DormantAll);
 
+    MachineState = EPaPState::Idle;
     MARK_PROPERTY_DIRTY_FROM_NAME(APackAPunchMachine, MachineState, this);
+
+    CurrentOwnerPlayer = nullptr;
     MARK_PROPERTY_DIRTY_FROM_NAME(APackAPunchMachine, CurrentOwnerPlayer, this);
+
+    RawWeaponClass = nullptr;
     MARK_PROPERTY_DIRTY_FROM_NAME(APackAPunchMachine, RawWeaponClass, this);
+
+    UpgradedWeaponClass = nullptr;
     MARK_PROPERTY_DIRTY_FROM_NAME(APackAPunchMachine, UpgradedWeaponClass, this);
+
+    ForceNetUpdate();
 
     OnRep_PapMachineState();
 }

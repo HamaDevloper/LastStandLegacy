@@ -774,6 +774,11 @@ void AHama::OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon)
     {
         PreviousWeapon->OnAmmoChanged.Unbind();
         PreviousWeapon->OnWeaponDataInitialized.RemoveAll(this);
+        PreviousWeapon->StopFire();
+        if (PreviousWeapon->IsReloading())
+        {
+            PreviousWeapon->CancelReload();
+        }
         PreviousWeapon->SetActorHiddenInGame(true);
     }
 
@@ -1821,6 +1826,7 @@ void AHama::AimActionReleased()
     OnAim(false);
     SetActorTickEnabled(true);
 }
+
 void AHama::CacheGamepadAimKeys()
 {
     CachedGamepadAimKeys.Reset();

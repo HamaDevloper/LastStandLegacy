@@ -81,9 +81,7 @@ bool ABaseDoor::HasRequiredPower() const
 bool ABaseDoor::Client_PreInteract(AHama* InteractingPlayer)
 {
     if (!InteractingPlayer || !CanInteract(InteractingPlayer) || bIsDoorOpen) return false;
-
-    const float DistSq = FVector::DistSquared(GetActorLocation(), InteractingPlayer->GetActorLocation());
-    if (DistSq > FMath::Square(250.0f)) return false;
+    if (!IsWithinRange(InteractingPlayer, this)) return false;
     if (!HasRequiredPower())  return false;
  
     const int32 Cost = GetCurrentCost(InteractingPlayer);
@@ -103,9 +101,7 @@ bool ABaseDoor::Client_PreInteract(AHama* InteractingPlayer)
 void ABaseDoor::Interact(AHama* InteractingPlayer)
 {
     if (!HasAuthority() || !CanInteract(InteractingPlayer) || !HasRequiredPower()) return;
-
-    const float DistSq = FVector::DistSquared(GetActorLocation(), InteractingPlayer->GetActorLocation());
-    if (DistSq > FMath::Square(250.0f)) return;
+    if (!IsWithinRange(InteractingPlayer, this)) return;
 
     const int32 Cost = GetCurrentCost(InteractingPlayer);
     AHamaPlayerState* PS = InteractingPlayer->GetPlayerState<AHamaPlayerState>();
@@ -164,7 +160,7 @@ FText ABaseDoor::GetInteractMessage(AHama* InteractingPlayer)
 
 #undef LOCTEXT_NAMESPACE
 
-void ABaseDoor::OpenDoor(AHama* InteractingPlayer, AHamaPlayerState* PS, int32 Cost) 
+void ABaseDoor::OpenDoor(AHama* InteractingPlayer, AHamaPlayerState* PS, int32 Cost)
 {
     if (!HasAuthority() || !PS || bIsDoorOpen) return;
 
@@ -173,10 +169,11 @@ void ABaseDoor::OpenDoor(AHama* InteractingPlayer, AHamaPlayerState* PS, int32 C
         PS->RemovePoints(Cost);
     }
 
+    FlushNetDormancy();
+
     bIsDoorOpen = true;
     MARK_PROPERTY_DIRTY_FROM_NAME(ABaseDoor, bIsDoorOpen, this);
 
-    // چالاککردنی سپۆن پۆینتەکانی ئەو ژوورەی کە ئەم دەرگایە دەیکاتەوە
     if (UWorld* World = GetWorld())
     {
         if (UZombieDirectorSubsystem* Director = World->GetSubsystem<UZombieDirectorSubsystem>())
@@ -192,10 +189,7 @@ void ABaseDoor::OpenDoor(AHama* InteractingPlayer, AHamaPlayerState* PS, int32 C
         }
     }
 
-    FlushNetDormancy();
     ForceNetUpdate();
-    SetNetDormancy(DORM_DormantAll);
-
     OnRep_OpenDoor();
 }
 

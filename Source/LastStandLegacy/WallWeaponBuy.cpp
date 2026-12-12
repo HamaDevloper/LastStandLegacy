@@ -59,19 +59,9 @@ bool AWallWeaponBuy::CanInteract(AHama* InteractingPlayer)
 bool AWallWeaponBuy::Client_PreInteract(AHama* InteractingPlayer)
 {
     if (!IsValid(InteractingPlayer) || !WeaponClass) return false;
-
-    if(!CanInteract(InteractingPlayer))
-    {
-        return false;
-    }
-
-    if (InteractingPlayer->IsWeaponCurrentlyUpgrading(WeaponClass))
-    {
-        return false;
-    }
-
-    float DistanceSq = FVector::DistSquared(InteractingPlayer->GetActorLocation(), GetActorLocation());
-    if (DistanceSq > FMath::Square(250.f))   return false;
+    if(!CanInteract(InteractingPlayer)) return false;
+    if (InteractingPlayer->IsWeaponCurrentlyUpgrading(WeaponClass)) return false;
+    if (!IsWithinRange(InteractingPlayer, this)) return false;
 
     AHamaPlayerState* PS = InteractingPlayer->GetPlayerState<AHamaPlayerState>();
     if (!PS) return false;
@@ -110,10 +100,7 @@ void AWallWeaponBuy::Interact(AHama* InteractingPlayer)
     if (!HasAuthority() || !IsValid(InteractingPlayer) || !WeaponClass) return;
     if (!CanInteract(InteractingPlayer)) return;
     if (InteractingPlayer->IsWeaponCurrentlyUpgrading(WeaponClass)) return;
-
-    constexpr float MaxDistSq = 250.0f * 250.0f;
-    const float DistanceSq = FVector::DistSquared(InteractingPlayer->GetActorLocation(), GetActorLocation());
-    if (DistanceSq > MaxDistSq) return;
+    if (!IsWithinRange(InteractingPlayer, this)) return;
 
     AHamaPlayerState* PS = InteractingPlayer->GetPlayerState<AHamaPlayerState>();
     if (!PS) return;

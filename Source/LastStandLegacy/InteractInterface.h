@@ -19,12 +19,19 @@ class UInteractInterface : public UInterface
  */
 class LASTSTANDLEGACY_API IInteractInterface
 {
-	GENERATED_BODY()
+    GENERATED_BODY()
 
 public:
-   virtual void Interact(AHama* Hama) = 0;
-   virtual FText GetInteractMessage(AHama* InteractingPlayer) = 0;
-   virtual bool CanInteract(AHama* InteractingPlayer) = 0;
-   virtual bool Client_PreInteract(AHama* Player) = 0;
-   virtual bool ShouldCancelReloadOnInteract() const { return false; }
+    virtual void Interact(AHama* Hama) = 0;
+    virtual FText GetInteractMessage(AHama* InteractingPlayer) = 0;
+    virtual bool CanInteract(AHama* InteractingPlayer) = 0;
+    virtual bool Client_PreInteract(AHama* Player) = 0;
+    virtual bool ShouldCancelReloadOnInteract() const { return false; }
+
+    static constexpr float MaxInteractDistSq = 250.f * 250.f;
+    static bool IsWithinRange(const AActor* Player, const AActor* Target)
+    {
+        return Player && Target &&
+            FVector::DistSquared(Player->GetActorLocation(), Target->GetActorLocation()) <= MaxInteractDistSq;
+    }
 };

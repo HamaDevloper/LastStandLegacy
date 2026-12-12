@@ -105,6 +105,11 @@ void UHamaComponent::SetDowned(bool NewValue)
             OwnerCharacter->CancelReviveInternal();
         }
 
+        if (bIsDowned && IsAiming())
+        {
+            SetAiming(false); 
+        }
+
         ApplyDownedState();
     }
 }
@@ -122,6 +127,24 @@ void UHamaComponent::ApplyDownedState()
         SetAiming(false);
         StopSlide();
         StopDive();
+    }
+
+    if (bIsDowned && OwnerCharacter)
+    {
+        if (OwnerCharacter->CurrentWeapon)
+        {
+            OwnerCharacter->CurrentWeapon->StopFire();
+            if (OwnerCharacter->CurrentWeapon->IsReloading())
+            {
+                OwnerCharacter->CurrentWeapon->CancelReload();
+            }
+        }
+
+        if (OwnerCharacter->IsLocallyControlled())
+        {
+            OwnerCharacter->StopSnap();
+            OwnerCharacter->OnAim(false);
+        }
     }
 }
 

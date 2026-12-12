@@ -766,6 +766,7 @@ protected:
     float SnapElapsed = 0.0f;
     float SnapZOffset = 0.0f;
 
+public:
     void StopSnap();
 
 private:

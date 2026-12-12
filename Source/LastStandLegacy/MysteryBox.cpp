@@ -220,10 +220,7 @@ bool AMysteryBox::CanInteract(AHama* InteractingPlayer)
 bool AMysteryBox::Client_PreInteract(AHama* InteractingPlayer)
 {
     if (!IsValid(InteractingPlayer) || !CanInteract(InteractingPlayer)) return false;
-
-    constexpr float MaxInteractDistSq = 250.0f * 250.0f;
-    const float DistSq = FVector::DistSquared(GetActorLocation(), InteractingPlayer->GetActorLocation());
-    if (DistSq > MaxInteractDistSq) return false;
+    if (!IsWithinRange(InteractingPlayer, this)) return false;
 
     if (BoxState == EMysteryBoxState::Idle)
     {
@@ -247,10 +244,7 @@ bool AMysteryBox::Client_PreInteract(AHama* InteractingPlayer)
 void AMysteryBox::Interact(AHama* InteractingPlayer)
 {
     if (!HasAuthority() || !IsValid(InteractingPlayer) || !CanInteract(InteractingPlayer)) return;
-
-    constexpr float MaxInteractDistSq = 250.0f * 250.0f;
-    const float DistSq = FVector::DistSquared(GetActorLocation(), InteractingPlayer->GetActorLocation());
-    if (DistSq > MaxInteractDistSq) return;
+    if (!IsWithinRange(InteractingPlayer, this)) return;
 
     if (BoxState == EMysteryBoxState::Idle)
     {
@@ -388,16 +382,16 @@ FText AMysteryBox::GetInteractMessage(AHama* InteractingPlayer)
 
 void AMysteryBox::OpenMysteryBox(AHama* Player)
 {
+    FlushNetDormancy();
+
     CurrentBuyer = Player;
     CurrentSpinCount++;
-
     MARK_PROPERTY_DIRTY_FROM_NAME(AMysteryBox, CurrentBuyer, this);
 
     BoxState = EMysteryBoxState::Spinning;
     MARK_PROPERTY_DIRTY_FROM_NAME(AMysteryBox, BoxState, this);
     HandleBoxStateChanged();
 
-    FlushNetDormancy();
     ForceNetUpdate();
 
     GetWorldTimerManager().SetTimer(TimerHandle_Spin, this, &AMysteryBox::FinishSpin, SpinDuration, false);
@@ -474,6 +468,8 @@ void AMysteryBox::FinishSpin()
 
     if (bShouldOfferMonkey)
     {
+        FlushNetDormancy();
+
         OfferedThrowableClass = MonkeyBombClass;
         OfferedWeaponClass = nullptr;
 
@@ -484,7 +480,6 @@ void AMysteryBox::FinishSpin()
         MARK_PROPERTY_DIRTY_FROM_NAME(AMysteryBox, BoxState, this);
         HandleBoxStateChanged();
 
-        FlushNetDormancy();
         ForceNetUpdate();
 
         GetWorldTimerManager().SetTimer(TimerHandle_OfferTimeout, this, &AMysteryBox::ResetBox, OfferDuration, false);
@@ -504,10 +499,11 @@ void AMysteryBox::FinishSpin()
         return;
     }
 
+    FlushNetDormancy();
+
     int32 RandomIndex = FMath::RandRange(0, FilteredWeapons.Num() - 1);
     OfferedWeaponClass = FilteredWeapons[RandomIndex];
     OfferedThrowableClass = nullptr;
-
     MARK_PROPERTY_DIRTY_FROM_NAME(AMysteryBox, OfferedWeaponClass, this);
     MARK_PROPERTY_DIRTY_FROM_NAME(AMysteryBox, OfferedThrowableClass, this);
 
@@ -515,7 +511,7 @@ void AMysteryBox::FinishSpin()
     MARK_PROPERTY_DIRTY_FROM_NAME(AMysteryBox, BoxState, this);
     HandleBoxStateChanged();
 
-    FlushNetDormancy();
+   
     ForceNetUpdate();
 
     GetWorldTimerManager().SetTimer(TimerHandle_OfferTimeout, this, &AMysteryBox::ResetBox, OfferDuration, false);
@@ -531,6 +527,8 @@ void AMysteryBox::HandleTeddyBear()
         }
     }
 
+    FlushNetDormancy();
+
     LastPaidPrice = 0;
     CurrentSpinCount = 0;
     OfferedWeaponClass = nullptr;
@@ -542,7 +540,6 @@ void AMysteryBox::HandleTeddyBear()
 
     HandleBoxStateChanged();
 
-    FlushNetDormancy();
     ForceNetUpdate();
 
     GetWorldTimerManager().SetTimer(TimerHandle_TeddyBear, this, &AMysteryBox::RelocateBox, 4.0f, false);
@@ -591,6 +588,8 @@ void AMysteryBox::AssignSpawnPoint(AMysteryBoxSpawnPoint* NewSpawnPoint)
 
 void AMysteryBox::ResetBox()
 {
+    FlushNetDormancy();
+
     BoxState = EMysteryBoxState::Cooldown;
     OfferedWeaponClass = nullptr;
     OfferedThrowableClass = nullptr;
@@ -603,7 +602,6 @@ void AMysteryBox::ResetBox()
 
     HandleBoxStateChanged();
 
-    FlushNetDormancy();
     ForceNetUpdate();
 
     GetWorldTimerManager().SetTimer(TimerHandle_ResetToIdle, this, &AMysteryBox::ResetToIdle, 1.5f, false);
@@ -621,11 +619,12 @@ void AMysteryBox::ResetToIdle()
         return;
     }
 
+    FlushNetDormancy();
+
     BoxState = EMysteryBoxState::Idle;
     MARK_PROPERTY_DIRTY_FROM_NAME(AMysteryBox, BoxState, this);
     HandleBoxStateChanged();
 
-    FlushNetDormancy();
     ForceNetUpdate();
     SetNetDormancy(DORM_DormantAll); 
 }
@@ -634,10 +633,11 @@ void AMysteryBox::SetFireSaleActive(bool bActive)
 {
     if (!HasAuthority()) return;
 
+    FlushNetDormancy();
+
     bIsFireSaleActive = bActive;
     MARK_PROPERTY_DIRTY_FROM_NAME(AMysteryBox, bIsFireSaleActive, this);
 
-    FlushNetDormancy();
     ForceNetUpdate();
 }
 

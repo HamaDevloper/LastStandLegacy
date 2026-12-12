@@ -77,9 +77,7 @@ bool ATaskMachine::CanInteract(AHama* InteractingPlayer)
 bool ATaskMachine::Client_PreInteract(AHama* InteractingPlayer)
 {
     if (!InteractingPlayer || !CanInteract(InteractingPlayer)) return false;
-
-    const float DistSq = FVector::DistSquared(GetActorLocation(), InteractingPlayer->GetActorLocation());
-    if (DistSq > MaxInteractDistanceSq) return false;
+    if (!IsWithinRange(InteractingPlayer, this)) return false;
 
     ALastStandLegacyGameState* GS = CachedGameState.Get();
     if (!GS) return false;
@@ -117,9 +115,7 @@ bool ATaskMachine::Client_PreInteract(AHama* InteractingPlayer)
 void ATaskMachine::Interact(AHama* InteractingPlayer)
 {
     if (!HasAuthority() || !IsValid(InteractingPlayer) || !CanInteract(InteractingPlayer)) return;
-
-    const float DistSq = FVector::DistSquared(GetActorLocation(), InteractingPlayer->GetActorLocation());
-    if (DistSq > MaxInteractDistanceSq) return; 
+    if (!IsWithinRange(InteractingPlayer, this)) return;
 
     UTaskComponent* TaskComp = GetCachedTaskComp();
     ALastStandLegacyGameState* GS = CachedGameState.Get();
