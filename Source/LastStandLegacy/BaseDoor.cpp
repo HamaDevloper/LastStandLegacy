@@ -115,7 +115,7 @@ void ABaseDoor::Interact(AHama* InteractingPlayer)
 
 FText ABaseDoor::GetInteractMessage(AHama* InteractingPlayer)
 {
-    if (!IsValid(InteractingPlayer))
+    if (!IsValid(InteractingPlayer) || !InteractingPlayer->IsLocallyControlled())
     {
         return FText::GetEmpty();
     }
@@ -158,8 +158,6 @@ FText ABaseDoor::GetInteractMessage(AHama* InteractingPlayer)
 
 #undef LOCTEXT_NAMESPACE
 
-#undef LOCTEXT_NAMESPACE
-
 void ABaseDoor::OpenDoor(AHama* InteractingPlayer, AHamaPlayerState* PS, int32 Cost)
 {
     if (!HasAuthority() || !PS || bIsDoorOpen) return;
@@ -199,7 +197,7 @@ void ABaseDoor::OnRep_OpenDoor()
     {
         DoorMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 
-        if (DoorOpenSound)
+        if (DoorOpenSound && GetNetMode() != NM_DedicatedServer)
         {
             UGameplayStatics::PlaySoundAtLocation(
                 this,

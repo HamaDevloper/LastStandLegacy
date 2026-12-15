@@ -381,17 +381,24 @@ void UHamaMainWidget::UpdatePingDisplay()
     if (!CachedHamaPS.IsValid() || !PingText) return;
 
     const int32 PingValue = FMath::RoundToInt(CachedHamaPS->GetPingInMilliseconds());
+    if (PingValue == LastDisplayedPing)
+    {
+        return;
+    }
+    LastDisplayedPing = PingValue;
+
     const FText FormattedPing = FText::AsNumber(PingValue, &NoGroupingOptions);
-    static const FText PingFormat = LOCTEXT("PingFormat", "{0} ms");
-    PingText->SetText(FText::Format(PingFormat, FormattedPing));
+    PingText->SetText(FText::Format(LOCTEXT("PingFormat", "{0} ms"), FormattedPing));
 
-    FSlateColor PingColor = FLinearColor::Green;
-    if (PingValue > 150)
-        PingColor = FLinearColor::Red;
-    else if (PingValue > 80)
-        PingColor = FLinearColor::Yellow;
-
-    PingText->SetColorAndOpacity(PingColor);
+    const int32 CurrentTier = (PingValue > 150) ? 2 : (PingValue > 80 ? 1 : 0);
+    if (CurrentTier != LastPingTier)
+    {
+        LastPingTier = CurrentTier;
+        const FLinearColor Color = (CurrentTier == 2) ? FLinearColor::Red
+            : (CurrentTier == 1) ? FLinearColor::Yellow
+            : FLinearColor::Green;
+        PingText->SetColorAndOpacity(Color);
+    }
 }
 
 void UHamaMainWidget::ShowPowerMessage(EPowerUpType PowerUpType)

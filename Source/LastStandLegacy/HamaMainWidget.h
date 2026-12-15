@@ -242,4 +242,8 @@ private:
 
     void UpdateTaskTimerDisplay();
     void HideTaskBox();
+
+private:
+    int32 LastDisplayedPing = -1;
+    int32 LastPingTier = -1;
 };

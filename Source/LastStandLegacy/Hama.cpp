@@ -779,6 +779,10 @@ void AHama::OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon)
         {
             PreviousWeapon->CancelReload();
         }
+        if (bIsAimButtonHold)
+        {
+            AimActionReleased();
+        }
         PreviousWeapon->SetActorHiddenInGame(true);
     }
 
@@ -1824,7 +1828,7 @@ void AHama::AimActionReleased()
     }
 
     OnAim(false);
-    SetActorTickEnabled(true);
+    SetActorTickEnabled(false);
 }
 
 void AHama::CacheGamepadAimKeys()

@@ -81,7 +81,6 @@ bool AGrenadeAmmo::Client_PreInteract(AHama* InteractingPlayer)
     {
         UGameplayStatics::PlaySound2D(this, PurchaseSound);
     }
-
     return true;
 }
 
