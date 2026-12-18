@@ -159,7 +159,7 @@ protected:
 
     // --- زانیارییە سەرەکییەکان (Stats) ---
     UPROPERTY(EditDefaultsOnly, Category = "Zombie|Stats")
-    float BaseHealth = 150.f;
+    float BaseHealth = 100.f;
 
     UPROPERTY(Replicated, BlueprintReadOnly, Category = "Zombie|Stats")
     float MaxHealth;
