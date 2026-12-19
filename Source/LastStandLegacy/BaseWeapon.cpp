@@ -408,18 +408,32 @@ void ABaseWeapon::HandleFireLocal()
     }
 }
 
-void ABaseWeapon::Server_ProcessShot_Implementation(FVector_NetQuantize CameraLocation, const TArray<FVector_NetQuantizeNormal>& ShotDirections)
+void ABaseWeapon::Server_ProcessShot_Implementation(
+    FVector_NetQuantize CameraLocation,
+    const TArray<FVector_NetQuantizeNormal>& ShotDirections)
 {
     if (!OwnerCharacter) return;
 
     const float CurrentTime = GetWorld()->GetTimeSeconds();
+    const float EffectiveFireRate = GetEffectiveFireRate();
     const int32 MaxAllowedShots = OwnerCharacter->HasDoubleTap() ? 2 : 1;
 
-    const float Tolerance = FMath::Min(0.2f, GetEffectiveFireRate() * 0.25f);
-    const bool bFireRateViolation = CurrentTime < (ServerNextAllowedFireTime - Tolerance);
-    const bool bInvalidShots = ShotDirections.Num() == 0 || ShotDirections.Num() > MaxAllowedShots;
+    if (ShotDirections.Num() == 0 || ShotDirections.Num() > MaxAllowedShots)
+    {
+        Client_ForceSyncAmmo(CurrentAmmo, ReserveAmmo);
+        return;
+    }
 
-    if (bFireRateViolation || bInvalidShots)
+    const bool bIsInfiniteAmmoNow = IsInfiniteAmmoActive();
+    const bool bUseReserve = (!bIsInfiniteAmmoNow && CanFireFromReserve());
+    if (!bIsInfiniteAmmoNow && !bUseReserve && CurrentAmmo <= 0)
+    {
+        Client_ForceSyncAmmo(CurrentAmmo, ReserveAmmo);
+        return;
+    }
+
+    const float Tolerance = FMath::Max(0.06f, EffectiveFireRate * 0.25f);
+    if (CurrentTime < (ServerNextAllowedFireTime - Tolerance))
     {
         Client_ForceSyncAmmo(CurrentAmmo, ReserveAmmo);
         return;
@@ -427,9 +441,9 @@ void ABaseWeapon::Server_ProcessShot_Implementation(FVector_NetQuantize CameraLo
 
     if (!OwnerCharacter->IsLocallyControlled())
     {
-        if (!IsInfiniteAmmoActive())
+        if (!bInfiniteAmmo)
         {
-            if (CanFireFromReserve())
+            if (bUseReserve)
             {
                 ReserveAmmo = FMath::Max(0, ReserveAmmo - 1);
                 MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, ReserveAmmo, this);
@@ -445,7 +459,7 @@ void ABaseWeapon::Server_ProcessShot_Implementation(FVector_NetQuantize CameraLo
         MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, BurstCounter, this);
     }
 
-    ServerNextAllowedFireTime = CurrentTime + GetEffectiveFireRate();
+    ServerNextAllowedFireTime = FMath::Max(ServerNextAllowedFireTime, CurrentTime) + EffectiveFireRate;
 
     for (const FVector_NetQuantizeNormal& Dir : ShotDirections)
     {
@@ -455,7 +469,8 @@ void ABaseWeapon::Server_ProcessShot_Implementation(FVector_NetQuantize CameraLo
 
 void ABaseWeapon::ProcessShotLogic(const FVector& TraceStart, const FVector& ShootDir)
 {
-    if (!HasAuthority() || !OwnerCharacter) return;
+    UWorld* World = GetWorld();
+    if (!HasAuthority() || !OwnerCharacter || !World) return;
 
     const FVector TraceEnd = TraceStart + (ShootDir * CurrentWeaponData.MaxRange);
 
@@ -469,9 +484,9 @@ void ABaseWeapon::ProcessShotLogic(const FVector& TraceStart, const FVector& Sho
     TSubclassOf<UDamageType> DamageTypeClass = UDamageType::StaticClass();
 
     TArray<FHitResult> HitResults;
-    bool bHit = GetWorld()->LineTraceMultiByChannel(HitResults, TraceStart, TraceEnd, ECollisionChannel::ECC_Bullet, Params);
+    World->LineTraceMultiByChannel(HitResults, TraceStart, TraceEnd, ECollisionChannel::ECC_Bullet, Params);
 
-    TArray<AActor*> AlreadyHitActors;
+    TArray<AActor*, TInlineAllocator<8>> AlreadyHitActors;
     int32 PenCount = 0;
     const int32 MaxPen = FMath::Max(1, CurrentWeaponData.MaxZombiePenetration);
 
@@ -481,10 +496,9 @@ void ABaseWeapon::ProcessShotLogic(const FVector& TraceStart, const FVector& Sho
         if (!HitActor) continue;
 
         IDamageableInterface* Damageable = Cast<IDamageableInterface>(HitActor);
-
         if (!Damageable)
         {
-            break;
+            break; 
         }
 
         if (!Damageable->CanReceiveWeaponDamage())
@@ -495,7 +509,7 @@ void ABaseWeapon::ProcessShotLogic(const FVector& TraceStart, const FVector& Sho
         if (AlreadyHitActors.Contains(HitActor)) continue;
         AlreadyHitActors.Add(HitActor);
 
-        float FinalDamage = CalculateDamageBySurface(Hit);
+        const float FinalDamage = CalculateDamageBySurface(Hit);
 
         UGameplayStatics::ApplyPointDamage(
             HitActor,
