@@ -754,6 +754,11 @@ void AHama::UpdateAnimInstanceWeapon()
             HamaAnim->SetEquippedWeapon(CurrentWeapon);
         }
     }
+
+    if (IsValid(CurrentWeapon) && CurrentWeapon->IsAkimbo())
+    {
+        AttachWeaponToMesh(CurrentWeapon);
+    }
 }
 
 void AHama::UpdateWeaponVisibility()
@@ -774,7 +779,7 @@ void AHama::OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon)
     {
         PreviousWeapon->OnAmmoChanged.Unbind();
         PreviousWeapon->OnWeaponDataInitialized.RemoveAll(this);
-        PreviousWeapon->StopFire();
+        PreviousWeapon->ForceStopFire();
         if (PreviousWeapon->IsReloading())
         {
             PreviousWeapon->CancelReload();
@@ -813,6 +818,7 @@ void AHama::OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon)
         if (IsLocallyControlled())
         {
             CurrentWeapon->InitializeWeaponData();
+            AttachWeaponToMesh(CurrentWeapon);
         }
     }
     else
@@ -830,10 +836,30 @@ void AHama::OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon)
 
 void AHama::AttachWeaponToMesh(ABaseWeapon* WeaponToAttach)
 {
-    if (WeaponToAttach && GetMesh())
+    if (!WeaponToAttach || !GetMesh()) return;
+
+    const FAttachmentTransformRules AttachRules(EAttachmentRule::SnapToTarget, true);
+    WeaponToAttach->AttachToComponent(GetMesh(), AttachRules, SocketName);
+
+    if (WeaponToAttach->LeftWeaponMesh)
     {
-        FAttachmentTransformRules AttachRules(EAttachmentRule::SnapToTarget, true);
-        WeaponToAttach->AttachToComponent(GetMesh(), AttachRules, SocketName);
+        if (WeaponToAttach->IsAkimbo())
+        {
+            WeaponToAttach->LeftWeaponMesh->AttachToComponent(
+                GetMesh(),
+                AttachRules,
+                WeaponToAttach->GetLeftHandSocketName()
+            );
+            WeaponToAttach->LeftWeaponMesh->SetHiddenInGame(false);
+        }
+        else
+        {
+            WeaponToAttach->LeftWeaponMesh->AttachToComponent(
+                WeaponToAttach->GetRootComponent(),
+                AttachRules
+            );
+            WeaponToAttach->LeftWeaponMesh->SetHiddenInGame(true);
+        }
     }
 }
 
@@ -1059,7 +1085,7 @@ void AHama::SwapWeapon(ABaseWeapon* TargetWeapon)
         return;
     }
 
-    if (bIsFireButtonHold) CurrentWeapon->StopFire();
+    CurrentWeapon->ForceStopFire();
     if (CurrentWeapon->IsReloading()) CurrentWeapon->CancelReload();
     if (IsSprinting()) StopSprint();
 
@@ -1160,7 +1186,7 @@ void AHama::CompleteWeaponSwap()
 
     if (IsValid(OldWeapon))
     {
-        OldWeapon->StopFire();
+        OldWeapon->ForceStopFire();
         if (OldWeapon->IsReloading()) OldWeapon->CancelReload();
     }
 
@@ -1217,17 +1243,18 @@ void AHama::OnSwapWeaponMontageEnded(UAnimMontage* Montage, bool bInterrupted)
 
     CheckAndAutoReloadWeapon();
 
-    if (bIsFireButtonHold && IsLocallyControlled() && IsValid(CurrentWeapon))
+    if ((bIsFireButtonHold || bIsAimButtonHold) && IsLocallyControlled() && IsValid(CurrentWeapon))
     {
         if (!CurrentWeapon->IsReloading() && !IsDrinkingPerk() && !IsDowned() && !bIsDead && !IsMeleeing())
         {
             if (IsBrawlerModeActive())
             {
-                MeleeActionPressed();
+                if (bIsFireButtonHold) MeleeActionPressed();
             }
-            else if (CurrentWeapon->HasAmmo())
+            else if (CurrentWeapon->IsAutomatic() && CurrentWeapon->HasAmmo())
             {
-                CurrentWeapon->StartFire();
+                if (bIsFireButtonHold) CurrentWeapon->StartFire();
+                if (CurrentWeapon->IsAkimbo() && bIsAimButtonHold) CurrentWeapon->StartLeftFire();
             }
         }
     }
@@ -1235,8 +1262,7 @@ void AHama::OnSwapWeaponMontageEnded(UAnimMontage* Montage, bool bInterrupted)
 
 void AHama::CheckAndAutoReloadWeapon()
 {
-    if (IsBrawlerModeActive() || IsDrinkingPerk() || IsDowned() || bIsDead) return;
-    if (ThrowableComponent && ThrowableComponent->IsThrowingInProcess()) return;
+    if (IsBrawlerModeActive() || IsDrinkingPerk() || IsDowned() || bIsDead || IsMeleeing()) return;    if (ThrowableComponent && ThrowableComponent->IsThrowingInProcess()) return;
 
     if (IsValid(CurrentWeapon) && CurrentWeapon->CanReload())
     {
@@ -1274,7 +1300,7 @@ void AHama::GiveDeathMachine(TSubclassOf<ABaseWeapon> WeaponClass, float Duratio
 
     if (IsValid(OldWeapon) && OldWeapon != ActiveDeathMachine)
     {
-        OldWeapon->StopFire();
+        OldWeapon->ForceStopFire();
         if (OldWeapon->IsReloading()) OldWeapon->CancelReload();
         OldWeapon->SetActorHiddenInGame(true);
         OldWeapon->SetActorEnableCollision(false);
@@ -1314,7 +1340,7 @@ void AHama::RemoveDeathMachine()
     {
         if (IsValid(ActiveDeathMachine))
         {
-            ActiveDeathMachine->StopFire();
+            ActiveDeathMachine->ForceStopFire();
             ActiveDeathMachine->Destroy();
             ActiveDeathMachine = nullptr;
         }
@@ -1350,7 +1376,7 @@ void AHama::RemoveDeathMachine()
 
         if (IsValid(OldDeathMachine))
         {
-            OldDeathMachine->StopFire();
+            OldDeathMachine->ForceStopFire();
             OldDeathMachine->Destroy();
         }
         return;
@@ -1535,7 +1561,7 @@ void AHama::EquipDownedWeapon()
 
     if (IsValid(WeaponBeforeDown))
     {
-        WeaponBeforeDown->StopFire();
+        WeaponBeforeDown->ForceStopFire();
         if (WeaponBeforeDown->IsReloading()) WeaponBeforeDown->CancelReload();
     }
 
@@ -1547,7 +1573,7 @@ void AHama::EquipDownedWeapon()
 
         if (IsValid(ActiveDeathMachine))
         {
-            ActiveDeathMachine->StopFire();
+            ActiveDeathMachine->ForceStopFire();
             ActiveDeathMachine->Destroy();
             ActiveDeathMachine = nullptr;
         }
@@ -1602,7 +1628,7 @@ void AHama::RestorePreDownWeapon()
     ABaseWeapon* WeaponWhileDowned = CurrentWeapon;
     if (IsValid(WeaponWhileDowned))
     {
-        WeaponWhileDowned->StopFire();
+        WeaponWhileDowned->ForceStopFire();
         if (WeaponWhileDowned->IsReloading()) WeaponWhileDowned->CancelReload();
     }
 
@@ -1672,8 +1698,9 @@ void AHama::Destroyed()
 
         if (CurrentWeapon && IsValid(CurrentWeapon))
         {
-            CurrentWeapon->Destroy();
             CurrentWeapon = nullptr;
+            PreDownWeapon = nullptr;
+            PreDeathMachineWeapon = nullptr;
         }
     }
 }
@@ -1746,7 +1773,7 @@ void AHama::FireActionPressed()
     if (ThrowableComponent && ThrowableComponent->IsThrowingInProcess()) return;
     if (IsDrinkingPerk()) return;
     if (bIsCurrentlyReviving || IsRevivingSomeone()) return;
-   
+
     if (IsBrawlerModeActive())
     {
         MeleeActionPressed();
@@ -1759,14 +1786,33 @@ void AHama::FireActionPressed()
         MeleeActionPressed();
         return;
     }
+
+    if (CurrentWeapon->IsAkimbo())
+    {
+        const bool bFromMouse = (OwnerController && OwnerController->IsInputKeyDown(EKeys::LeftMouseButton));
+        bFireActionUsedLeft = bFromMouse;
+        if (bFromMouse) CurrentWeapon->StartLeftFire(); // Mouse Left -> دەستی چەپ
+        else            CurrentWeapon->StartFire();     // Controller RT -> دەستی ڕاست
+        return;
+    }
+
+    bFireActionUsedLeft = false;
     CurrentWeapon->StartFire();
 }
 
 void AHama::FireActionReleased()
 {
     bIsFireButtonHold = false;
-    if (!HamaComponent || !CurrentWeapon) return;
-    CurrentWeapon->StopFire();
+    if (!HamaComponent || !CurrentWeapon)
+    {
+        bFireActionUsedLeft = false;
+        return;
+    }
+
+    if (bFireActionUsedLeft) CurrentWeapon->StopLeftFire();
+    else                     CurrentWeapon->StopFire();
+
+    bFireActionUsedLeft = false;
 }
 
 void AHama::AimActionPressed()
@@ -1787,6 +1833,16 @@ void AHama::AimActionPressed()
     if (!CurrentWeapon)
     {
         MeleeActionPressed();
+        return;
+    }
+
+    if (CurrentWeapon->IsAkimbo())
+    {
+        if (ThrowableComponent && ThrowableComponent->IsThrowingInProcess()) return;
+        const bool bFromMouse = (OwnerController && OwnerController->IsInputKeyDown(EKeys::RightMouseButton));
+        bAimActionUsedRight = bFromMouse;
+        if (bFromMouse) CurrentWeapon->StartFire();     // Mouse Right -> دەستی ڕاست
+        else            CurrentWeapon->StartLeftFire(); // Controller LT -> دەستی چەپ
         return;
     }
 
@@ -1820,6 +1876,16 @@ void AHama::AimActionPressed()
 void AHama::AimActionReleased()
 {
     bIsAimButtonHold = false;
+
+    if (CurrentWeapon && CurrentWeapon->IsAkimbo())
+    {
+        if (bAimActionUsedRight) CurrentWeapon->StopFire();
+        else                     CurrentWeapon->StopLeftFire();
+        bAimActionUsedRight = false;
+        return;
+    }
+
+    bAimActionUsedRight = false;
     StopSnap();
 
     if (HamaComponent)
@@ -1955,7 +2021,7 @@ void AHama::ReloadActionPressed()
         HamaComponent->StopSprinting();
     }
 
-    CurrentWeapon->StopFire();
+    CurrentWeapon->ForceStopFire();
     CurrentWeapon->Reload();
 }
 
@@ -1986,7 +2052,6 @@ void AHama::Look(const FInputActionValue& Value)
 
 void AHama::JumpActionPressed()
 {
-
     if (HamaComponent)
     {
         if (HamaComponent->IsDowned()) return;
@@ -2237,7 +2302,7 @@ void AHama::SprintActionPressed()
     if (IsDiving()) return;
     if (HamaComponent->GetStamina() <= 20.f) return;
     if (GetCharacterMovement()->IsFalling()) return;
-    if (bIsFireButtonHold && CurrentWeapon) CurrentWeapon->StopFire();
+    if (CurrentWeapon) CurrentWeapon->ForceStopFire();
     if (CurrentWeapon && CurrentWeapon->bIsReloading) CurrentWeapon->CancelReload();
     if (GetCharacterMovement() && GetCharacterMovement()->IsCrouching()) UnCrouch();
 
@@ -2267,7 +2332,7 @@ void AHama::ResetValuesAfterSprint()
         }
     }
 
-    if (bIsAimButtonHold && CurrentWeapon)
+    if (bIsAimButtonHold && CurrentWeapon && !CurrentWeapon->IsAkimbo())
     {
         if (HamaComponent)
         {
@@ -2278,13 +2343,14 @@ void AHama::ResetValuesAfterSprint()
 
     if (CurrentWeapon)
     {
-        if (bIsFireButtonHold)
-        {
-            CurrentWeapon->StartFire();
-        }
         if (CurrentWeapon->CanReload())
         {
             CurrentWeapon->Reload();
+        }
+        else if (CurrentWeapon->IsAutomatic())
+        {
+            if (bIsFireButtonHold) CurrentWeapon->StartFire();
+            if (CurrentWeapon->IsAkimbo() && bIsAimButtonHold) CurrentWeapon->StartLeftFire();
         }
     }
 }
@@ -2431,7 +2497,7 @@ void AHama::OnPlayerDowned()
 
     if (CurrentWeapon)
     {
-        CurrentWeapon->StopFire();
+        CurrentWeapon->ForceStopFire();
         if (CurrentWeapon->IsReloading())
         {
             CurrentWeapon->CancelReload();
@@ -2508,6 +2574,7 @@ void AHama::HandleDownedStateClient(bool bDowned)
         if (CurrentWeapon)
         {
             FireActionReleased();
+            CurrentWeapon->ForceStopFire();
             if (CurrentWeapon->IsReloading())
             {
                 CurrentWeapon->CancelReload();
@@ -2586,7 +2653,7 @@ void AHama::Multicast_PlayDrinkPerkAnimation_Implementation(ABasePerk* TargetPer
 
     if (CurrentWeapon)
     {
-        CurrentWeapon->StopFire();
+        CurrentWeapon->ForceStopFire();
         if (CurrentWeapon->IsReloading()) CurrentWeapon->CancelReload();
         CurrentWeapon->SetActorHiddenInGame(true);
     }
@@ -2751,7 +2818,7 @@ void AHama::InteractActionPressed()
             {
                 if (CurrentWeapon)
                 {
-                    CurrentWeapon->StopFire();
+                    CurrentWeapon->ForceStopFire();
                     if (CurrentWeapon->IsReloading())
                     {
                         CurrentWeapon->CancelReload();
@@ -2901,7 +2968,7 @@ void AHama::OnBrawlerStateChanged(bool bInBrawlerMode)
 
         if (IsValid(CurrentWeapon))
         {
-            CurrentWeapon->StopFire();
+            CurrentWeapon->ForceStopFire();
             if (CurrentWeapon->IsReloading()) CurrentWeapon->CancelReload();
             CurrentWeapon->SetActorHiddenInGame(true);
         }
@@ -2950,7 +3017,7 @@ void AHama::MeleeActionPressed()
 
     if (CurrentWeapon)
     {
-        CurrentWeapon->StopFire();
+        CurrentWeapon->ForceStopFire();
         if (CurrentWeapon->IsReloading()) CurrentWeapon->CancelReload();
     }
 
@@ -2987,7 +3054,7 @@ void AHama::OnMeleeMontageBlendingOut(UAnimMontage* Montage, bool bInterrupted)
         UpdateWeaponVisibility();
         CheckAndAutoReloadWeapon();
 
-        if (!bInterrupted && bIsAimButtonHold && CurrentWeapon &&!IsBrawlerModeActive() && HamaComponent)
+        if (!bInterrupted && bIsAimButtonHold && CurrentWeapon && !CurrentWeapon->IsAkimbo() && !IsBrawlerModeActive() && HamaComponent)
         {
             HamaComponent->SetAiming(true);
             OnAim(true);
@@ -3015,7 +3082,7 @@ void AHama::Server_ExecuteMelee_Implementation()
     if (!bIsBrawler && IsSprinting()) StopSprint();
     if (CurrentWeapon)
     {
-        CurrentWeapon->StopFire();
+        CurrentWeapon->ForceStopFire();
         if (CurrentWeapon->IsReloading()) CurrentWeapon->CancelReload();
     }
 
@@ -3467,14 +3534,21 @@ void AHama::Server_CompleteRevive()
 
 void AHama::ProcessBufferedInputs()
 {
-    if (!IsLocallyControlled() || bIsDead || IsDowned()) return;
+    if (!IsLocallyControlled() || bIsDead || IsDowned() || !CurrentWeapon) return;
 
-    if (bIsAimButtonHold && CurrentWeapon)
+    if (bIsAimButtonHold)
     {
-        AimActionPressed();
+        if (!CurrentWeapon->IsAkimbo())
+        {
+            AimActionPressed();
+        }
+        else if (CurrentWeapon->IsAutomatic())
+        {
+            CurrentWeapon->StartLeftFire();
+        }
     }
 
-    if (bIsFireButtonHold && CurrentWeapon)
+    if (bIsFireButtonHold && CurrentWeapon->IsAutomatic())
     {
         FireActionPressed();
     }

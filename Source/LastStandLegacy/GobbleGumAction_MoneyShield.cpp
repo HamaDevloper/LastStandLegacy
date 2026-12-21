@@ -1,5 +1,6 @@
 #include "GobbleGumAction_MoneyShield.h"
 #include "GobbleGumComponent.h"
+#include "GameFramework/Character.h"
 
 UGobbleGumAction_MoneyShield::UGobbleGumAction_MoneyShield() 
 {

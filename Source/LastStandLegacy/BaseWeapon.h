@@ -58,8 +58,20 @@ struct FWeaponData : public FTableRowBase
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Core")
     int32 MaxZombiePenetration = 1;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon|Damage Falloff", meta = (ClampMin = "0.0"))
+    float FalloffStartRange = 2000.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon|Damage Falloff", meta = (ClampMin = "0.0"))
+    float FalloffEndRange = 4500.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon|Damage Falloff", meta = (ClampMin = "0.1", ClampMax = "1.0"))
+    float MinDamageMultiplier = 0.45f;
+
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Core")
     int32 BurstShotCount = 3;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Akimbo")
+    bool bIsAkimbo = false;
 
     // --- Recoil ---
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|AAA_Recoil")
@@ -113,6 +125,9 @@ struct FWeaponData : public FTableRowBase
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Visuals")
     FName MuzzleLocationName = FName("Muzzle");
 
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Akimbo", meta = (EditCondition = "bIsAkimbo"))
+    FName LeftHandSocketName = FName("WeaponSocket_L");
+
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Animations")
     TSoftObjectPtr<UAnimSequence> AimSequence;
 
@@ -143,6 +158,9 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Mesh")
     TObjectPtr<USkeletalMeshComponent> WeaponMesh;
 
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Mesh")
+    TObjectPtr<USkeletalMeshComponent> LeftWeaponMesh;
+
     void EquipWeapon(AHama* NewOwnerCharacter);
 
     UFUNCTION(BlueprintCallable, Category = "Weapon")
@@ -172,6 +190,9 @@ protected:
 
     UPROPERTY(Replicated, BlueprintReadOnly, Category = "Weapon|Ammo")
     int32 CurrentAmmo;
+
+    UPROPERTY(Replicated, BlueprintReadOnly, Category = "Weapon|Ammo")
+    int32 LeftCurrentAmmo = 0;
 
     UPROPERTY(Replicated, BlueprintReadOnly, Category = "Weapon|LiveStats")
     int32 MaxAmmoInClip;
@@ -205,18 +226,18 @@ public:
 public:
     void StartFire();
     void StopFire();
-    void HandleFireLocal();
+    void ForceStopFire();
     float CalculateBulletSpread();
     bool IsInfiniteAmmoActive() const;
     float GetEffectiveFireRate() const;
 
     UFUNCTION(Server, Reliable)
-    void Server_ProcessShot(FVector_NetQuantize MuzzleLocation, const TArray<FVector_NetQuantizeNormal>& ShotDirections);
+    void Server_ProcessShot(FVector_NetQuantize CameraLocation, const TArray<FVector_NetQuantizeNormal>& ShotDirections, bool bIsLeftHand);
     void ProcessShotLogic(const FVector& TraceStart, const FVector& ShootDir);
 
     UFUNCTION(Client, Reliable)
-    void Client_ForceSyncAmmo(int32 CurrentAmmoSync, int32 ReserveAmmoSync);
-
+    void Client_ForceSyncAmmo(int32 CurrentAmmoSync, int32 LeftCurrentAmmoSync, int32 ReserveAmmoSync);
+    
     UFUNCTION()
     void OnRep_BurstCounter();
 
@@ -284,8 +305,8 @@ public:
     UAnimMontage* GetReloadMontage() const;
     TSubclassOf<ABaseWeapon> GetUpgradedWeaponClass() const { return CurrentWeaponData.UpgradedWeaponClass; }
 
-    bool CanReload() const { return CurrentAmmo <= 0 && ReserveAmmo > 0; }
-    bool ShouldReload() const { return CurrentAmmo < MaxAmmoInClip; }
+    bool CanReload() const { return CurrentAmmo <= 0 && (!IsAkimbo() || LeftCurrentAmmo <= 0) && ReserveAmmo > 0; }
+    bool ShouldReload() const { return CurrentAmmo < MaxAmmoInClip || (IsAkimbo() && LeftCurrentAmmo < MaxAmmoInClip); }
     bool IsReloading() const { return bIsReloading; }
     bool HasAmmo() const;
     void RestoreAmmoFromRewind(int32 TargetClipAmmo, int32 TargetReserveAmmo);
@@ -321,4 +342,22 @@ protected:
     UGobbleGumComponent* GetCachedGobbleComponents() const ;
 
     bool CanFireFromReserve();
+
+public:
+    FORCEINLINE bool IsAkimbo() const { return CurrentWeaponData.bIsAkimbo; }
+    FORCEINLINE FName GetLeftHandSocketName() const { return CurrentWeaponData.LeftHandSocketName; }
+    FORCEINLINE bool IsAutomatic() const { return CurrentWeaponData.FireMode == EWeaponFireMode::Automatic; }
+    FORCEINLINE int32 GetLeftCurrentAmmo() const { return LeftCurrentAmmo; }
+
+    void StartLeftFire();
+    void StopLeftFire();
+    void HandleFireRight();
+    void HandleFireLeft();
+    void HandleFireLocal(bool bIsLeftHand = false);
+
+protected:
+    FTimerHandle LeftFireTimerHandle;
+    int32 LeftCurrentBurstShotsLeft = 0;
+    float LeftNextAllowedFireTime = 0.f;
+    float LeftServerNextAllowedFireTime = 0.f;
 };

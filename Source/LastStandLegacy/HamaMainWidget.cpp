@@ -302,32 +302,43 @@ void UHamaMainWidget::HandleAmmoUpdate(int32 CurrentAmmo, int32 ReserveAmmo)
         return;
     }
 
+    ABaseWeapon* CurrentWeapon = CachedHamaChar->GetCurrentWeapon();
+
     const FText CurrentText = FText::AsNumber(CurrentAmmo, &NoGroupingOptions);
     const FText ReserveText = FText::AsNumber(ReserveAmmo, &NoGroupingOptions);
 
-    static const FText AmmoFormatPattern = LOCTEXT("AmmoFormat", "{0} / {1}");
-    Ammo->SetText(FText::Format(AmmoFormatPattern, CurrentText, ReserveText));
-
-    ABaseWeapon* CurrentWeapon = CachedHamaChar->GetCurrentWeapon();
-
-    if (AmmoWarningText && CurrentWeapon)
+    if (CurrentWeapon->IsAkimbo())
     {
-        const int32 MaxClipSize = CurrentWeapon->GetMaxClipAmmo();
+        const FText LeftText = FText::AsNumber(CurrentWeapon->GetLeftCurrentAmmo(), &NoGroupingOptions);
+        static const FText AkimboAmmoPattern = LOCTEXT("AkimboAmmoFormat", "{0} | {1} / {2}");
+        Ammo->SetText(FText::Format(AkimboAmmoPattern, LeftText, CurrentText, ReserveText));
+    }
+    else
+    {
+        static const FText AmmoFormatPattern = LOCTEXT("AmmoFormat", "{0} / {1}");
+        Ammo->SetText(FText::Format(AmmoFormatPattern, CurrentText, ReserveText));
+    }
+
+    if (AmmoWarningText)
+    {
+        const bool bIsAkimbo = CurrentWeapon->IsAkimbo();
+        const int32 TotalInClips = bIsAkimbo ? (CurrentAmmo + CurrentWeapon->GetLeftCurrentAmmo()) : CurrentAmmo;
+        const int32 MaxClipSize = bIsAkimbo ? (CurrentWeapon->GetMaxClipAmmo() * 2) : CurrentWeapon->GetMaxClipAmmo();
         const int32 LowAmmoThreshold = FMath::RoundToInt(MaxClipSize * 0.25f);
 
-        if (CurrentAmmo == 0 && ReserveAmmo <= 0)
+        if (TotalInClips == 0 && ReserveAmmo <= 0)
         {
             static const FText NoAmmoText = LOCTEXT("NoAmmo", "NO AMMO");
             AmmoWarningText->SetText(NoAmmoText);
             AmmoWarningText->SetVisibility(ESlateVisibility::HitTestInvisible);
         }
-        else if (CurrentAmmo == 0 && ReserveAmmo > 0)
+        else if (TotalInClips == 0 && ReserveAmmo > 0)
         {
             static const FText ReloadText = LOCTEXT("ReloadAmmo", "RELOAD");
             AmmoWarningText->SetText(ReloadText);
             AmmoWarningText->SetVisibility(ESlateVisibility::HitTestInvisible);
         }
-        else if (CurrentAmmo <= LowAmmoThreshold)
+        else if (TotalInClips <= LowAmmoThreshold)
         {
             static const FText LowAmmoText = LOCTEXT("LowAmmo", "LOW AMMO!");
             AmmoWarningText->SetText(LowAmmoText);

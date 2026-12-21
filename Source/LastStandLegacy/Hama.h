@@ -15,7 +15,6 @@
 #define ECC_Intract ECC_GameTraceChannel3
 #define ECC_Melee ECC_GameTraceChannel4
 
-
 // -----------------------------------------------------------------------------
 // Forward Declarations
 // -----------------------------------------------------------------------------
@@ -442,7 +441,6 @@ protected:
     static const float CrossHairTimer;
 
     bool bIsHoldedTrigger = false;
-    bool bIsAimButtonHold = false;
     bool bIsAimSnapping = false;
     bool bHasPerformedDive = false;
     FRotator TargetSnapRotation;
@@ -457,11 +455,14 @@ protected:
 
 public:
     bool bIsFireButtonHold = false;
+    bool bIsAimButtonHold = false;
     void ResetValuesAfterSprint();
 
 private:
     FTimerHandle CrossHairTimerHandle;
     bool bLastCrossHairState = false;
+    bool bFireActionUsedLeft = false;
+    bool bAimActionUsedRight = false;
 
 public:
     void StopSprint();
