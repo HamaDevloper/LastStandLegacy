@@ -5,6 +5,7 @@
 #include "Engine/DataTable.h"
 #include "GameplayTagContainer.h"
 #include "Camera/CameraShakeBase.h" 
+#include "Engine/NetSerialization.h"
 #include "BaseWeapon.generated.h"
 
 #define ECC_Bullet ECC_GameTraceChannel1
@@ -20,6 +21,7 @@ class ALastStandLegacyGameState;
 class URecoilComponent;
 class UAimOffsetBlendSpace1D;
 class UGobbleGumComponent;
+class AWeaponProjectile;
 
 DECLARE_DELEGATE_TwoParams(FOnAmmoChangedSignature, int32, int32);
 DECLARE_MULTICAST_DELEGATE(FOnWeaponDataInitializedSignature);
@@ -142,6 +144,32 @@ struct FWeaponData : public FTableRowBase
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Tags")
     FGameplayTagContainer WeaponTags;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Projectile")
+    bool bIsProjectileWeapon = false;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Projectile", meta = (EditCondition = "bIsProjectileWeapon"))
+    TSubclassOf<class AWeaponProjectile> ProjectileClass;
+
+    // RPG: 4200 / 5800 | Wrecker-6: 2800 / 3800
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Projectile", meta = (EditCondition = "bIsProjectileWeapon"))
+    float ProjectileSpeed = 4200.f;
+
+    // RPG: 0.0f (ڕاست دەفڕێت) | Wrecker-6: 1.0f (کەوانە/Gravity)
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Projectile", meta = (EditCondition = "bIsProjectileWeapon"))
+    float ProjectileGravityScale = 0.0f;
+
+    // RPG: 450 / 600 cm | Wrecker-6: 350 / 480 cm
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Projectile", meta = (EditCondition = "bIsProjectileWeapon"))
+    float ExplosionRadius = 450.f;
+
+    // RPG: 1100 / 3400 | Wrecker-6: 650 / 2050 (Damage خۆی بۆ Direct Hitـە: 1500/4600 و 900/2800)
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Projectile", meta = (EditCondition = "bIsProjectileWeapon"))
+    float SplashDamage = 1100.f;
+
+    // RPG: 40 / 25 | Wrecker-6: 25 / 15
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Projectile", meta = (EditCondition = "bIsProjectileWeapon"))
+    float SelfDamage = 40.f;
 };
 
 UCLASS()
@@ -360,4 +388,49 @@ protected:
     int32 LeftCurrentBurstShotsLeft = 0;
     float LeftNextAllowedFireTime = 0.f;
     float LeftServerNextAllowedFireTime = 0.f;
+
+public:
+    void NotifyProjectileExploded(
+        int32 ProjectileId,
+        const FVector& ImpactLocation,
+        const FVector& ImpactNormal,
+        TSubclassOf<AWeaponProjectile> ProjectileClass
+    );
+
+    void UnregisterVisualProjectile(
+        int32 ProjectileId,
+        const AWeaponProjectile* Projectile
+    );
+
+    UFUNCTION(NetMulticast, Reliable)
+    void Multicast_OnProjectileExplode(
+        TSubclassOf<AWeaponProjectile> ProjectileClass,
+        int32 ProjectileId,
+        FVector_NetQuantize ImpactLocation,
+        FVector_NetQuantizeNormal ImpactNormal
+    );
+
+private:
+    UFUNCTION(NetMulticast, Unreliable)
+    void Multicast_SpawnVisualProjectile(
+        TSubclassOf<AWeaponProjectile> ProjectileClass,
+        FVector_NetQuantize SpawnLocation,
+        FVector_NetQuantizeNormal LaunchDirection,
+        float ProjectileSpeed,
+        float GravityScale,
+        float MaxRange,
+        int32 ProjectileId
+    );
+
+    bool BuildServerProjectileLaunch(
+        const FVector& CameraLocation,
+        const FVector& CameraDirection,
+        float MaxRange,
+        FVector& OutSpawnLocation,
+        FVector& OutLaunchDirection
+    ) const;
+
+    // Local-only visual tracking (not replicated).
+    TMap<int32, TWeakObjectPtr<AWeaponProjectile>> LocalVisualProjectiles;
+    int32 NextVisualProjectileId = 1;
 };

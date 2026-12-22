@@ -19,6 +19,8 @@
 #include "DamageableInterface.h"
 #include "Animation/AimOffsetBlendSpace1D.h"
 #include "GobbleGumComponent.h"
+#include "WeaponProjectile.h"
+#include "CollisionShape.h"
 #include "DrawDebugHelpers.h"
 
 ABaseWeapon::ABaseWeapon()
@@ -474,12 +476,15 @@ void ABaseWeapon::HandleFireLocal(bool bIsLeftHand)
     if (HasAuthority())
     {
         if (bIsLeftHand && IsAkimbo())
+        {
             MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, LeftCurrentAmmo, this);
+        }
         else
+        {
             MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, CurrentAmmo, this);
-
-        MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, ReserveAmmo, this);
-        MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, BurstCounter, this);
+            MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, ReserveAmmo, this);
+            MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, BurstCounter, this);
+        }
     }
 
     if (ShootForceFeedback)
@@ -587,6 +592,12 @@ void ABaseWeapon::Server_ProcessShot_Implementation(
     if (!OwnerCharacter) return;
     if (bIsLeftHand && !IsAkimbo()) return;
 
+    if (bIsReloading)
+    {
+        Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+        return;
+    }
+
     int32& ActiveClipAmmo = (bIsLeftHand && IsAkimbo()) ? LeftCurrentAmmo : CurrentAmmo;
     float& ActiveServerNextTime = bIsLeftHand ? LeftServerNextAllowedFireTime : ServerNextAllowedFireTime;
 
@@ -615,6 +626,24 @@ void ABaseWeapon::Server_ProcessShot_Implementation(
         return;
     }
 
+    // Prepare projectile launch BEFORE consuming ammo so a missing socket/class never wastes a rocket.
+    FVector ProjSpawnLocation = FVector::ZeroVector;
+    FVector ProjLaunchDirection = FVector::ZeroVector;
+    if (CurrentWeaponData.bIsProjectileWeapon)
+    {
+        if (!CurrentWeaponData.ProjectileClass ||
+            !BuildServerProjectileLaunch(
+                CameraLocation,
+                ShotDirections[0].GetSafeNormal(),
+                CurrentWeaponData.MaxRange,
+                ProjSpawnLocation,
+                ProjLaunchDirection))
+        {
+            Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+            return;
+        }
+    }
+
     if (!OwnerCharacter->IsLocallyControlled())
     {
         if (!bIsInfiniteAmmoNow)
@@ -632,7 +661,9 @@ void ABaseWeapon::Server_ProcessShot_Implementation(
                     MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, LeftCurrentAmmo, this);
                 }
                 else
+                {
                     MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, CurrentAmmo, this);
+                }
             }
         }
 
@@ -646,6 +677,60 @@ void ABaseWeapon::Server_ProcessShot_Implementation(
     }
 
     ActiveServerNextTime = FMath::Max(ActiveServerNextTime, CurrentTime) + EffectiveFireRate;
+
+    if (CurrentWeaponData.bIsProjectileWeapon)
+    {
+        const int32 ProjectileId = NextVisualProjectileId++;
+        if (NextVisualProjectileId <= 0)
+        {
+            NextVisualProjectileId = 1;
+        }
+
+        const FTransform SpawnTransform(ProjLaunchDirection.Rotation(), ProjSpawnLocation);
+        APawn* InstigatorPawn = Cast<APawn>(OwnerCharacter);
+
+        AWeaponProjectile* ServerProjectile = GetWorld()->SpawnActorDeferred<AWeaponProjectile>(
+            CurrentWeaponData.ProjectileClass,
+            SpawnTransform,
+            this,
+            InstigatorPawn,
+            ESpawnActorCollisionHandlingMethod::AlwaysSpawn
+        );
+
+        if (!ServerProjectile)
+        {
+            return;
+        }
+
+        ServerProjectile->InitAuthoritativeProjectile(
+            ProjLaunchDirection,
+            CurrentWeaponData.ProjectileSpeed,
+            CurrentWeaponData.ProjectileGravityScale,
+            CurrentWeaponData.Damage,
+            CurrentWeaponData.SplashDamage,
+            CurrentWeaponData.ExplosionRadius,
+            CurrentWeaponData.SelfDamage,
+            CurrentWeaponData.MaxRange,
+            this,
+            OwnerCharacter,
+            InstigatorPawn,
+            ProjectileId
+        );
+
+        // Send visual spawn BEFORE FinishSpawning to avoid instant-impact RPC race condition.
+        Multicast_SpawnVisualProjectile(
+            CurrentWeaponData.ProjectileClass,
+            ProjSpawnLocation,
+            ProjLaunchDirection,
+            CurrentWeaponData.ProjectileSpeed,
+            CurrentWeaponData.ProjectileGravityScale,
+            CurrentWeaponData.MaxRange,
+            ProjectileId
+        );
+
+        ServerProjectile->FinishSpawning(SpawnTransform);
+        return;
+    }
 
     for (const FVector_NetQuantizeNormal& Dir : ShotDirections)
     {
@@ -1324,5 +1409,210 @@ void ABaseWeapon::OnRep_Reload()
     else
     {
         AnimInstance->Montage_Stop(0.2f, ReloadMontage);
+    }
+}
+
+bool ABaseWeapon::BuildServerProjectileLaunch(
+    const FVector& CameraLocation,
+    const FVector& CameraDirection,
+    float MaxRange,
+    FVector& OutSpawnLocation,
+    FVector& OutLaunchDirection) const
+{
+    UWorld* World = GetWorld();
+    if (!World || !OwnerCharacter || !WeaponMesh)
+    {
+        return false;
+    }
+
+    const FVector SafeCameraDirection = CameraDirection.GetSafeNormal();
+    if (SafeCameraDirection.IsNearlyZero() || MaxRange <= 0.f)
+    {
+        return false;
+    }
+
+    const FName MuzzleSocketName = CurrentWeaponData.MuzzleLocationName;
+    if (MuzzleSocketName.IsNone() || !WeaponMesh->DoesSocketExist(MuzzleSocketName))
+    {
+        UE_LOG(LogTemp, Error, TEXT("Launcher: Muzzle socket '%s' not found on WeaponMesh!"), *MuzzleSocketName.ToString());
+        return false;
+    }
+
+    const FVector MuzzleLocation = WeaponMesh->GetSocketLocation(MuzzleSocketName);
+
+    FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(LauncherAimTrace), true);
+    QueryParams.AddIgnoredActor(this);
+    QueryParams.AddIgnoredActor(OwnerCharacter);
+
+    // 1. Camera aim trace.
+    const FVector TraceEnd = CameraLocation + SafeCameraDirection * MaxRange;
+    FHitResult AimHit;
+    const bool bAimHit = World->LineTraceSingleByChannel(
+        AimHit,
+        CameraLocation,
+        TraceEnd,
+        ECC_Visibility,
+        QueryParams
+    );
+
+    const FVector AimPoint = bAimHit ? AimHit.ImpactPoint : TraceEnd;
+
+    // 2. Aim from Muzzle to AimPoint.
+    OutLaunchDirection = (AimPoint - MuzzleLocation).GetSafeNormal();
+    if (OutLaunchDirection.IsNearlyZero())
+    {
+        OutLaunchDirection = SafeCameraDirection;
+    }
+
+    // 3. Check obstruction between Camera and Muzzle.
+    const FVector CameraToMuzzle = (MuzzleLocation - CameraLocation).GetSafeNormal();
+    if (CameraToMuzzle.IsNearlyZero())
+    {
+        OutSpawnLocation = MuzzleLocation;
+        return true;
+    }
+
+    FHitResult ObstructionHit;
+    const FCollisionShape ProjectileShape = FCollisionShape::MakeSphere(8.f);
+    const bool bMuzzleBlocked = World->SweepSingleByChannel(
+        ObstructionHit,
+        CameraLocation,
+        MuzzleLocation,
+        FQuat::Identity,
+        ECC_Visibility,
+        ProjectileShape,
+        QueryParams
+    );
+
+    OutSpawnLocation = bMuzzleBlocked
+        ? (ObstructionHit.Location - CameraToMuzzle * 2.f)
+        : MuzzleLocation;
+
+    return true;
+}
+
+void ABaseWeapon::UnregisterVisualProjectile(
+    int32 ProjectileId,
+    const AWeaponProjectile* Projectile)
+{
+    if (TWeakObjectPtr<AWeaponProjectile>* Found = LocalVisualProjectiles.Find(ProjectileId))
+    {
+        if (!Found->IsValid() || Found->Get() == Projectile)
+        {
+            LocalVisualProjectiles.Remove(ProjectileId);
+        }
+    }
+}
+
+void ABaseWeapon::Multicast_SpawnVisualProjectile_Implementation(
+    TSubclassOf<AWeaponProjectile> ProjectileClass,
+    FVector_NetQuantize SpawnLocation,
+    FVector_NetQuantizeNormal LaunchDirection,
+    float ProjectileSpeed,
+    float GravityScale,
+    float MaxRange,
+    int32 ProjectileId)
+{
+    if (GetNetMode() == NM_DedicatedServer || !GetWorld() || !ProjectileClass)
+    {
+        return;
+    }
+
+    FActorSpawnParameters Params;
+    Params.Owner = this;
+    Params.Instigator = Cast<APawn>(OwnerCharacter);
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+    const FVector Direction = LaunchDirection;
+    AWeaponProjectile* VisualProjectile = GetWorld()->SpawnActor<AWeaponProjectile>(
+        ProjectileClass,
+        FVector(SpawnLocation),
+        Direction.Rotation(),
+        Params
+    );
+
+    if (!VisualProjectile)
+    {
+        return;
+    }
+
+    VisualProjectile->InitVisualProjectile(
+        Direction,
+        ProjectileSpeed,
+        GravityScale,
+        MaxRange,
+        this,
+        ProjectileId
+    );
+
+    LocalVisualProjectiles.Add(ProjectileId, VisualProjectile);
+}
+
+void ABaseWeapon::NotifyProjectileExploded(
+    int32 ProjectileId,
+    const FVector& ImpactLocation,
+    const FVector& ImpactNormal,
+    TSubclassOf<AWeaponProjectile> ProjectileClass)
+{
+    if (!HasAuthority())
+    {
+        return;
+    }
+
+    Multicast_OnProjectileExplode(
+        ProjectileClass,
+        ProjectileId,
+        ImpactLocation,
+        ImpactNormal
+    );
+}
+
+void ABaseWeapon::Multicast_OnProjectileExplode_Implementation(
+    TSubclassOf<AWeaponProjectile> ProjectileClass,
+    int32 ProjectileId,
+    FVector_NetQuantize ImpactLocation,
+    FVector_NetQuantizeNormal ImpactNormal)
+{
+    if (GetNetMode() == NM_DedicatedServer || !GetWorld())
+    {
+        return;
+    }
+
+    if (TWeakObjectPtr<AWeaponProjectile>* Found = LocalVisualProjectiles.Find(ProjectileId))
+    {
+        AWeaponProjectile* Visual = Found->Get();
+        LocalVisualProjectiles.Remove(ProjectileId);
+
+        if (Visual)
+        {
+            Visual->PlayImpactVisual(ImpactLocation, ImpactNormal);
+            return;
+        }
+    }
+
+    // Fallback if the unreliable visual spawn RPC was dropped.
+    if (!ProjectileClass)
+    {
+        return;
+    }
+
+    FActorSpawnParameters Params;
+    Params.Owner = this;
+    Params.Instigator = Cast<APawn>(OwnerCharacter);
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+    const FVector Normal = ImpactNormal;
+    const FRotator ImpactRotation = Normal.IsNearlyZero() ? FRotator::ZeroRotator : Normal.Rotation();
+
+    AWeaponProjectile* ImpactVisual = GetWorld()->SpawnActor<AWeaponProjectile>(
+        ProjectileClass,
+        FVector(ImpactLocation),
+        ImpactRotation,
+        Params
+    );
+
+    if (ImpactVisual)
+    {
+        ImpactVisual->PlayImpactVisual(ImpactLocation, Normal);
     }
 }
