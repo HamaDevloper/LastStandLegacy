@@ -177,12 +177,15 @@ void ABaseWeapon::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifet
 
 float ABaseWeapon::GetEffectiveFireRate() const
 {
-    float ActualFireRate = CurrentWeaponData.FireRate;
+    constexpr float MinFireInterval = 0.03f;
+
+    float Interval = FMath::Max(CurrentWeaponData.FireRate, MinFireInterval);
     if (OwnerCharacter && OwnerCharacter->HasDoubleTap())
     {
-        ActualFireRate = FMath::Max(ActualFireRate / 1.33f, 0.0f);
+        Interval = FMath::Max(Interval / 1.33f, MinFireInterval);
     }
-    return ActualFireRate;
+
+    return Interval;
 }
 
 void ABaseWeapon::HandleFireRight()
@@ -475,16 +478,22 @@ void ABaseWeapon::HandleFireLocal(bool bIsLeftHand)
 
     if (HasAuthority())
     {
-        if (bIsLeftHand && IsAkimbo())
+        if (!bIsInfiniteNow)
         {
-            MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, LeftCurrentAmmo, this);
+            if (bCanUseReserveStart)
+            {
+                MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, ReserveAmmo, this);
+            }
+            else if (bIsLeftHand && IsAkimbo())
+            {
+                MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, LeftCurrentAmmo, this);
+            }
+            else
+            {
+                MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, CurrentAmmo, this);
+            }
         }
-        else
-        {
-            MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, CurrentAmmo, this);
-            MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, ReserveAmmo, this);
-            MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, BurstCounter, this);
-        }
+        MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, BurstCounter, this);
     }
 
     if (ShootForceFeedback)
@@ -592,12 +601,6 @@ void ABaseWeapon::Server_ProcessShot_Implementation(
     if (!OwnerCharacter) return;
     if (bIsLeftHand && !IsAkimbo()) return;
 
-    if (bIsReloading)
-    {
-        Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
-        return;
-    }
-
     int32& ActiveClipAmmo = (bIsLeftHand && IsAkimbo()) ? LeftCurrentAmmo : CurrentAmmo;
     float& ActiveServerNextTime = bIsLeftHand ? LeftServerNextAllowedFireTime : ServerNextAllowedFireTime;
 
@@ -626,7 +629,6 @@ void ABaseWeapon::Server_ProcessShot_Implementation(
         return;
     }
 
-    // Prepare projectile launch BEFORE consuming ammo so a missing socket/class never wastes a rocket.
     FVector ProjSpawnLocation = FVector::ZeroVector;
     FVector ProjLaunchDirection = FVector::ZeroVector;
     if (CurrentWeaponData.bIsProjectileWeapon)
@@ -687,7 +689,7 @@ void ABaseWeapon::Server_ProcessShot_Implementation(
         }
 
         const FTransform SpawnTransform(ProjLaunchDirection.Rotation(), ProjSpawnLocation);
-        APawn* InstigatorPawn = Cast<APawn>(OwnerCharacter);
+        APawn* InstigatorPawn = OwnerCharacter; // ئەگەر OwnerCharacter جۆری ACharacter*/APawn* بێت؛ ئەگەر نا Cast<APawn>(OwnerCharacter) بهێڵەوە
 
         AWeaponProjectile* ServerProjectile = GetWorld()->SpawnActorDeferred<AWeaponProjectile>(
             CurrentWeaponData.ProjectileClass,
@@ -706,7 +708,7 @@ void ABaseWeapon::Server_ProcessShot_Implementation(
             ProjLaunchDirection,
             CurrentWeaponData.ProjectileSpeed,
             CurrentWeaponData.ProjectileGravityScale,
-            CurrentWeaponData.Damage,
+            Damage, // لە جیاتی CurrentWeaponData.Damage بۆ ئەوەی Pack-a-Punch/Buff بێت (ئەگەر Damage memberـت هەیە)
             CurrentWeaponData.SplashDamage,
             CurrentWeaponData.ExplosionRadius,
             CurrentWeaponData.SelfDamage,
@@ -717,7 +719,6 @@ void ABaseWeapon::Server_ProcessShot_Implementation(
             ProjectileId
         );
 
-        // Send visual spawn BEFORE FinishSpawning to avoid instant-impact RPC race condition.
         Multicast_SpawnVisualProjectile(
             CurrentWeaponData.ProjectileClass,
             ProjSpawnLocation,

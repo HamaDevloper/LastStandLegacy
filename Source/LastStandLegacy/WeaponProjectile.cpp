@@ -1,5 +1,4 @@
 #include "WeaponProjectile.h"
-
 #include "BaseWeapon.h"
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -13,7 +12,6 @@ AWeaponProjectile::AWeaponProjectile()
 {
     PrimaryActorTick.bCanEverTick = false;
 
-    // Never replicate the projectile actor itself.
     bReplicates = false;
     SetReplicateMovement(false);
 
@@ -113,7 +111,6 @@ void AWeaponProjectile::InitAuthoritativeProjectile(
     SetOwner(InSourceWeapon);
     SetInstigator(InInstigatorPawn);
 
-    // Hide server projectile so Listen Server (Host) doesn't render double meshes.
     SetActorHiddenInGame(true);
     if (ProjectileMesh)
     {
@@ -157,6 +154,11 @@ void AWeaponProjectile::InitVisualProjectile(
     if (CollisionComp)
     {
         CollisionComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    }
+    if (ProjectileMovement)
+    {
+        ProjectileMovement->bForceSubStepping = false;
+        ProjectileMovement->MaxSimulationIterations = 1;
     }
     if (ProjectileMesh)
     {

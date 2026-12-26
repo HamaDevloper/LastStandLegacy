@@ -361,6 +361,7 @@ protected:
     virtual void UnPossessed() override;
     virtual void OnRep_Controller() override;
     virtual float TakeDamage(float DamageAmount, struct FDamageEvent const& DamageEvent, class AController* EventInstigator, class AActor* DamageCauser) override;
+    virtual void OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PrevCustomMode) override;
 
     UFUNCTION()
     void OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon = nullptr);
@@ -401,6 +402,7 @@ protected:
     void Move(const FInputActionValue& Value);
     void Look(const FInputActionValue& Value);
     void JumpActionPressed();
+    void JumpActionReleased();
     void CrouchActionPressed(const FInputActionInstance& Instance);
     void CrouchActionReleased(const FInputActionInstance& Instance);
     void StartSlideRoutine();
@@ -565,7 +567,7 @@ public:
         UPROPERTY()
         FTimerHandle InteractTimerHandle;
 
-        TObjectPtr<AActor> FocusedInteractable;
+        TWeakObjectPtr<AActor> FocusedInteractable;
 
         void InteractActionPressed();
         void GamepadXActionPressed(const FInputActionInstance & Instance);
@@ -774,4 +776,15 @@ private:
     FText CachedReviveMessage;
     uint8 CachedReviveInputBrand = 255;
     TWeakObjectPtr<AHamaPlayerController> CachedInteractingPC;
+
+    bool bIsJumpButtonHold = false;
+
+    FTraceDelegate CrossHairTraceDelegate;
+    FTraceDelegate InteractTraceDelegate;
+
+    TSharedPtr<struct FStreamableHandle> RoleVisualsStreamHandle;
+
+public:
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Jump")
+    bool bAutoJumpOnHold = false;
 };

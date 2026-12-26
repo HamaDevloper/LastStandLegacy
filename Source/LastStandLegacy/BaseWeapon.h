@@ -430,7 +430,6 @@ private:
         FVector& OutLaunchDirection
     ) const;
 
-    // Local-only visual tracking (not replicated).
     TMap<int32, TWeakObjectPtr<AWeaponProjectile>> LocalVisualProjectiles;
     int32 NextVisualProjectileId = 1;
 };

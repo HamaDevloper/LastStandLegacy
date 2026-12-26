@@ -131,7 +131,7 @@ void AHamaPlayerState::AddKills(int32 Amount)
 
 void AHamaPlayerState::AddDowns(int32 Amount)
 {
-    if (HasAuthority() || Amount > 0)
+    if (HasAuthority() && Amount > 0)
     {
         Downes += Amount;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHamaPlayerState, Downes, this);
@@ -142,7 +142,7 @@ void AHamaPlayerState::AddDowns(int32 Amount)
 
 void AHamaPlayerState::AddRevives(int32 Amount)
 {
-    if (HasAuthority() || Amount > 0)
+    if (HasAuthority() && Amount > 0)
     {
         Revives += Amount;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHamaPlayerState, Revives, this);

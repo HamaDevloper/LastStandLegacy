@@ -263,7 +263,7 @@ void AZombie::InitializeForPool()
         CachedMovement->StopMovementImmediately();
         CachedMovement->Velocity = FVector::ZeroVector;
         CachedMovement->DisableMovement();
-        CachedMovement->SetComponentTickEnabled(false); // چاککردنی Opt 1: وەستانی تەواوەتی Tick لە ناو Pool
+        CachedMovement->SetComponentTickEnabled(false);
         CachedMovement->bOrientRotationToMovement = true;
         CachedMovement->bUseControllerDesiredRotation = false;
     }
@@ -272,7 +272,7 @@ void AZombie::InitializeForPool()
     {
         if (UAnimInstance* AnimInst = MeshComp->GetAnimInstance())
         {
-            AnimInst->StopAllMontages(0.f); // چاککردنی Bug 3: وەستانی مۆنتێج لەسەر سێرڤەر و کڵاینت
+            AnimInst->StopAllMontages(0.f);
         }
         if (IsRunningDedicatedServer())
         {
@@ -285,13 +285,14 @@ void AZombie::InitializeForPool()
     SetNetUpdateFrequency(1.f);
 
     ApplyStateVisualsAndPhysics(EZombiePoolState::Pooled);
-
-    GetWorldTimerManager().SetTimer(TimerHandle_Dormant, this, &AZombie::GoDormant, 0.5f, false);
 }
 
 void AZombie::ActivateFromPool(const FVector& SpawnLocation, const FRotator& SpawnRotation, int32 CurrentRound)
 {
     if (!HasAuthority()) return;
+
+    UWorld* World = GetWorld();
+    if (!World) return;
 
     GetWorldTimerManager().ClearTimer(TimerHandle_ReturnToPool);
     GetWorldTimerManager().ClearTimer(TimerHandle_RevealMesh);
@@ -318,13 +319,13 @@ void AZombie::ActivateFromPool(const FVector& SpawnLocation, const FRotator& Spa
     {
         if (UAnimInstance* AnimInst = MeshComp->GetAnimInstance())
         {
-            AnimInst->StopAllMontages(0.f); // چاککردنی Bug 3 بۆ هەموو NetModeـەکان
+            AnimInst->StopAllMontages(0.f);
         }
     }
 
     if (CachedMovement)
     {
-        CachedMovement->SetComponentTickEnabled(true); // چالاککردنەوەی Tick
+        CachedMovement->SetComponentTickEnabled(true);
         CachedMovement->SetComponentTickInterval(0.f);
         CachedMovement->StopMovementImmediately();
         CachedMovement->Velocity = FVector::ZeroVector;
@@ -342,13 +343,13 @@ void AZombie::ActivateFromPool(const FVector& SpawnLocation, const FRotator& Spa
     const FVector TraceEnd = AdjustedSpawn - FVector(0.f, 0.f, 300.f);
     FCollisionQueryParams FloorParams(SCENE_QUERY_STAT(ZombieFloorSnap), false, this);
 
-    if (GetWorld()->LineTraceSingleByChannel(HitFloor, TraceStart, TraceEnd, ECC_WorldStatic, FloorParams))
+    if (World->LineTraceSingleByChannel(HitFloor, TraceStart, TraceEnd, ECC_WorldStatic, FloorParams))
     {
         AdjustedSpawn = HitFloor.ImpactPoint + FVector(0.f, 0.f, HalfHeight + 2.f);
     }
 
     FVector FinalSpawnLocation = AdjustedSpawn;
-    GetWorld()->FindTeleportSpot(this, FinalSpawnLocation, SpawnRotation);
+    World->FindTeleportSpot(this, FinalSpawnLocation, SpawnRotation);
 
     SetActorLocationAndRotation(FinalSpawnLocation, SpawnRotation, false, nullptr, ETeleportType::TeleportPhysics);
 
@@ -374,7 +375,7 @@ void AZombie::ActivateFromPool(const FVector& SpawnLocation, const FRotator& Spa
         bRegisteredWithDirector = true;
     }
 
-    const float Now = GetWorld()->GetTimeSeconds();
+    const float Now = World->GetTimeSeconds();
     LastSpawnOrRelocateTime = Now;
     NextRecycleCheckTime = Now + 5.0f;
 
@@ -383,7 +384,6 @@ void AZombie::ActivateFromPool(const FVector& SpawnLocation, const FRotator& Spa
 
 void AZombie::ReturnToPool()
 {
-    // چاککردنی Opt 5: ڕێگری لە دووبارە گەڕانەوە بۆ Pool بەبێ پشکنینی O(N)
     if (!HasAuthority() || PoolState == EZombiePoolState::Pooled) return;
 
     InitializeForPool();

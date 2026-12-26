@@ -13,6 +13,8 @@
 #include "EnhancedInputSubsystems.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "EngineUtils.h"
+#include "Engine/StreamableManager.h"
+#include "Engine/AssetManager.h"
 #include "Zombie.h"
 #include "Engine/StaticMeshActor.h"
 #include "Components/StaticMeshComponent.h"
@@ -103,6 +105,9 @@ void AHama::BeginPlay()
 {
     Super::BeginPlay();
 
+    CrossHairTraceDelegate.BindUObject(this, &AHama::OnCrossHairTraceCompleted);
+    InteractTraceDelegate.BindUObject(this, &AHama::OnInteractTraceCompleted);
+
     if (HasAuthority())
     {
         if (HealthComponent)
@@ -151,6 +156,34 @@ void AHama::EndPlay(const EEndPlayReason::Type EndPlayReason)
     }
 }
 
+void AHama::OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PrevCustomMode)
+{
+    Super::OnMovementModeChanged(PrevMovementMode, PrevCustomMode);
+
+    if (!IsLocallyControlled()) return;
+
+    UCharacterMovementComponent* MoveComp = GetCharacterMovement();
+    if (!MoveComp) return;
+
+    if (PrevMovementMode == MOVE_Falling && MoveComp->IsMovingOnGround())
+    {
+        const bool bCanAutoJump =
+            bAutoJumpOnHold &&
+            bIsJumpButtonHold &&
+            (!HamaComponent || (!HamaComponent->IsDowned() && !HamaComponent->IsDiving()));
+
+        if (bCanAutoJump)
+        {
+            bCanJumpSlide = false;
+            if (MoveComp->IsCrouching())
+            {
+                UnCrouch();
+            }
+            Jump();
+        }
+    }
+}
+
 void AHama::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
@@ -168,6 +201,7 @@ void AHama::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimePro
     DOREPLIFETIME_WITH_PARAMS_FAST(AHama, PrimaryWeapon, Params);
     DOREPLIFETIME_WITH_PARAMS_FAST(AHama, SecondaryWeapon, Params);
     DOREPLIFETIME_WITH_PARAMS_FAST(AHama, ThirdWeapon, Params);
+    DOREPLIFETIME_WITH_PARAMS_FAST(AHama, PreDeathMachineWeapon, Params);
     DOREPLIFETIME_WITH_PARAMS_FAST(AHama, bIsDeathMachineActive, Params);
     DOREPLIFETIME_WITH_PARAMS_FAST(AHama, CurrentlyUpgradingWeaponClass, Params);
     DOREPLIFETIME_WITH_PARAMS_FAST(AHama, ReviveEndTime, Params);
@@ -182,7 +216,16 @@ void AHama::Landed(const FHitResult& Hit)
 {
     Super::Landed(Hit);
 
-    if (HamaComponent)
+#if !UE_BUILD_SHIPPING
+    if (GEngine)
+    {
+        GEngine->AddOnScreenDebugMessage(-1, 2.0f, FColor::Cyan,
+            FString::Printf(TEXT("LANDED | Hold=%d Auto=%d bPressedJump=%d"), bIsJumpButtonHold, bAutoJumpOnHold, bPressedJump));
+    }
+#endif
+
+    const bool bBlockingAutoJump = bAutoJumpOnHold && bIsJumpButtonHold;
+    if (HamaComponent && !bBlockingAutoJump)
     {
         if (bIsCrouchButtonHold && bCanJumpSlide)
         {
@@ -216,6 +259,8 @@ void AHama::UnPossessed()
         MoveComp->StopMovementImmediately();
         MoveComp->ClearAccumulatedForces();
     }
+
+    GetWorldTimerManager().ClearTimer(CrossHairTimerHandle);
 
     ConsumeMovementInputVector();
 }
@@ -287,7 +332,6 @@ void AHama::Tick(float DeltaTime)
 {
     Super::Tick(DeltaTime);
 
-    GEngine->AddOnScreenDebugMessage(1, 1, FColor::Red, "...");
     if (SnapTarget.IsValid())
     {
         UpdateAimSnap(DeltaTime);
@@ -374,7 +418,14 @@ void AHama::OnInteractSphereEndOverlap(UPrimitiveComponent* OverlappedComponent,
 
 void AHama::CheckForInteractables()
 {
-    GEngine->AddOnScreenDebugMessage(-1, 0.1f, FColor::Green, FString::Printf(TEXT("Nearby Interactables: %d"), NearbyInteractables.Num()));
+#if !UE_BUILD_SHIPPING
+    if (GEngine)
+    {
+        GEngine->AddOnScreenDebugMessage(10, 0.1f, FColor::Green,
+            FString::Printf(TEXT("Nearby Interactables: %d"), NearbyInteractables.Num()));
+    }
+#endif
+
     if (!IsLocallyControlled() || !OwnerController) return;
 
     if (HamaComponent && HamaComponent->IsDowned())
@@ -383,26 +434,27 @@ void AHama::CheckForInteractables()
         return;
     }
 
+    UWorld* World = GetWorld();
+    if (!World) return;
+
     FVector CameraLocation;
     FRotator ViewRotation;
     OwnerController->GetPlayerViewPoint(CameraLocation, ViewRotation);
 
-
-    FVector StartLocation = GetActorLocation() + FVector(0.f, 0.f, 50.f);
-    FVector EndLocation = StartLocation + (ViewRotation.Vector() * SetIntractDistance);
+    const FVector StartLocation = GetActorLocation() + FVector(0.f, 0.f, 50.f);
+    const FVector EndLocation = StartLocation + (ViewRotation.Vector() * SetIntractDistance);
 
     FCollisionQueryParams Params;
     Params.AddIgnoredActor(this);
     Params.bReturnPhysicalMaterial = false;
 
-    FCollisionShape Sphere = FCollisionShape::MakeSphere(45.f);
+    const FCollisionShape Sphere = FCollisionShape::MakeSphere(45.f);
 
-    DrawDebugLine(GetWorld(), StartLocation, EndLocation, FColor::Yellow, false, 0.1f, 0, 1.5f);
+#if !UE_BUILD_SHIPPING
+    DrawDebugLine(World, StartLocation, EndLocation, FColor::Yellow, false, 0.1f, 0, 1.5f);
+#endif
 
-    FTraceDelegate TraceDelegate;
-    TraceDelegate.BindUObject(this, &AHama::OnInteractTraceCompleted);
-
-    GetWorld()->AsyncSweepByChannel(
+    World->AsyncSweepByChannel(
         EAsyncTraceType::Single,
         StartLocation,
         EndLocation,
@@ -411,7 +463,7 @@ void AHama::CheckForInteractables()
         Sphere,
         Params,
         FCollisionResponseParams::DefaultResponseParam,
-        &TraceDelegate
+        &InteractTraceDelegate
     );
 }
 
@@ -455,7 +507,7 @@ void AHama::OnInteractTraceCompleted(const FTraceHandle& Handle, FTraceDatum& Da
 
 void AHama::ClearInteractFocus()
 {
-    if (FocusedInteractable)
+    if (FocusedInteractable.Get())
     {
         FocusedInteractable = nullptr;
         OnInteractUpdateEvent.ExecuteIfBound(FText::GetEmpty());
@@ -476,6 +528,9 @@ void AHama::CrossHairTrace()
 {
     if (!CurrentWeapon || !OwnerController) return;
 
+    UWorld* World = GetWorld();
+    if (!World) return;
+
     FVector TraceStart;
     FRotator TraceRotation;
     OwnerController->GetPlayerViewPoint(TraceStart, TraceRotation);
@@ -483,14 +538,19 @@ void AHama::CrossHairTrace()
     const float TraceDistance = CurrentWeapon->GetWeaponMaxRange();
     const FVector TraceEnd = TraceStart + (TraceRotation.Vector() * TraceDistance);
 
-    FTraceDelegate TraceDelegate;
-    TraceDelegate.BindUObject(this, &AHama::OnCrossHairTraceCompleted);
-
     FCollisionQueryParams Params(SCENE_QUERY_STAT(CrossHairTrace), false);
     Params.AddIgnoredActor(this);
     Params.AddIgnoredActor(CurrentWeapon);
 
-    GetWorld()->AsyncLineTraceByChannel(EAsyncTraceType::Single, TraceStart, TraceEnd, ECC_CrossHair, Params, FCollisionResponseParams::DefaultResponseParam, &TraceDelegate);
+    World->AsyncLineTraceByChannel(
+        EAsyncTraceType::Single,
+        TraceStart,
+        TraceEnd,
+        ECC_CrossHair,
+        Params,
+        FCollisionResponseParams::DefaultResponseParam,
+        &CrossHairTraceDelegate
+    );
 }
 
 void AHama::OnCrossHairTraceCompleted(const FTraceHandle& TraceHandle, FTraceDatum& TraceDatum)
@@ -585,6 +645,7 @@ bool AHama::TryRestoreLegacyKeeperWeapons()
         if (CurrentWeapon == PrimaryWeapon)
         {
             CurrentWeapon = nullptr;
+            MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
         }
         PrimaryWeapon->Destroy();
         PrimaryWeapon = nullptr;
@@ -634,18 +695,29 @@ void AHama::CreateDefaultWeapon()
         if (!PrimaryWeapon)
         {
             PrimaryWeapon = SpawnedWeapon;
+            MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PrimaryWeapon, this);
         }
         else if (!SecondaryWeapon)
         {
             SecondaryWeapon = SpawnedWeapon;
+            MARK_PROPERTY_DIRTY_FROM_NAME(AHama, SecondaryWeapon, this);
         }
         else
         {
-            if (CurrentWeapon == SecondaryWeapon) SecondaryWeapon = nullptr;
-            else if (CurrentWeapon == ThirdWeapon) ThirdWeapon = nullptr;
+            if (CurrentWeapon == SecondaryWeapon)
+            {
+                SecondaryWeapon = nullptr;
+                MARK_PROPERTY_DIRTY_FROM_NAME(AHama, SecondaryWeapon, this);
+            }
+            else if (CurrentWeapon == ThirdWeapon)
+            {
+                ThirdWeapon = nullptr;
+                MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ThirdWeapon, this);
+            }
 
             if (CurrentWeapon) CurrentWeapon->Destroy();
             PrimaryWeapon = SpawnedWeapon;
+            MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PrimaryWeapon, this);
         }
 
         CurrentWeapon = SpawnedWeapon;
@@ -888,19 +960,22 @@ void AHama::RefillAllWeapons()
 
 ABaseWeapon* AHama::GetNextWeaponWithAmmo() const
 {
-    TArray<TObjectPtr<ABaseWeapon>> SearchOrder;
+    TArray<ABaseWeapon*, TInlineAllocator<3>> SearchOrder;
 
     if (CurrentWeapon == PrimaryWeapon)
     {
-        SearchOrder = { SecondaryWeapon, ThirdWeapon };
+        if (SecondaryWeapon) SearchOrder.Add(SecondaryWeapon);
+        if (ThirdWeapon)     SearchOrder.Add(ThirdWeapon);
     }
     else if (CurrentWeapon == SecondaryWeapon)
     {
-        SearchOrder = { ThirdWeapon, PrimaryWeapon };
+        if (ThirdWeapon)   SearchOrder.Add(ThirdWeapon);
+        if (PrimaryWeapon) SearchOrder.Add(PrimaryWeapon);
     }
     else if (CurrentWeapon == ThirdWeapon)
     {
-        SearchOrder = { PrimaryWeapon, SecondaryWeapon };
+        if (PrimaryWeapon)   SearchOrder.Add(PrimaryWeapon);
+        if (SecondaryWeapon) SearchOrder.Add(SecondaryWeapon);
     }
 
     for (ABaseWeapon* Weapon : SearchOrder)
@@ -1478,9 +1553,12 @@ ABaseWeapon* AHama::GetWeaponOrUpgradedInstance(TSubclassOf<ABaseWeapon> TargetW
         }
     }
 
-    TArray<TObjectPtr<ABaseWeapon>> PlayerWeapons = { PrimaryWeapon, SecondaryWeapon, ThirdWeapon };
+    TArray<ABaseWeapon*, TInlineAllocator<3>> PlayerWeapons;
+    if (PrimaryWeapon)   PlayerWeapons.Add(PrimaryWeapon);
+    if (SecondaryWeapon) PlayerWeapons.Add(SecondaryWeapon);
+    if (ThirdWeapon)     PlayerWeapons.Add(ThirdWeapon);
 
-    for (TObjectPtr<ABaseWeapon> Wep : PlayerWeapons)
+    for (ABaseWeapon* Wep : PlayerWeapons)
     {
         if (IsValid(Wep))
         {
@@ -1715,8 +1793,13 @@ void AHama::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
     if (UEnhancedInputComponent* EnhancedInput = CastChecked<UEnhancedInputComponent>(PlayerInputComponent))
     {
         EnhancedInput->BindAction(MoveAction, ETriggerEvent::Triggered, this, &AHama::Move);
+       
         EnhancedInput->BindAction(LookAction, ETriggerEvent::Triggered, this, &AHama::Look);
+        
         EnhancedInput->BindAction(JumpAction, ETriggerEvent::Started, this, &AHama::JumpActionPressed);
+        EnhancedInput->BindAction(JumpAction, ETriggerEvent::Canceled, this, &AHama::JumpActionReleased);
+        EnhancedInput->BindAction(JumpAction, ETriggerEvent::Completed, this, &AHama::JumpActionReleased);
+
         EnhancedInput->BindAction(SprintAction, ETriggerEvent::Started, this, &AHama::SprintActionPressed);
 
         EnhancedInput->BindAction(SwitchCameraAction, ETriggerEvent::Triggered, this, &AHama::SwitchCameraPressed);
@@ -1957,7 +2040,15 @@ void AHama::AimPressedSitck()
         if (!IsValid(PotentialTarget) || PotentialTarget->IsDead()) continue;
 
         const FVector ActorLoc = PotentialTarget->GetActorLocation();
-        if (FVector::DistSquared(StartLocation, ActorLoc) > WeaponRangeSq) continue;
+        const FVector ToActor = ActorLoc - StartLocation;
+        const float ActorDistSq = ToActor.SizeSquared();
+        if (ActorDistSq > WeaponRangeSq || ActorDistSq < KINDA_SMALL_NUMBER) continue;
+
+        const float RawActorDot = FVector::DotProduct(CameraForward, ToActor);
+        if (RawActorDot <= 0.0f) continue;
+
+        const float ActorDotSq = (RawActorDot * RawActorDot) / ActorDistSq;
+        if (ActorDotSq <= MinDotSq) continue;
 
         USkeletalMeshComponent* PotMesh = PotentialTarget->GetMesh();
         if (!PotMesh) continue;
@@ -1967,17 +2058,13 @@ void AHama::AimPressedSitck()
             : ActorLoc;
 
         const FVector ToTarget = TargetLocation - StartLocation;
-        const float RawDot = FVector::DotProduct(CameraForward, ToTarget);
-        if (RawDot <= 0.0f) continue;
-
         const float DistToTargetSq = ToTarget.SizeSquared();
         if (DistToTargetSq < KINDA_SMALL_NUMBER) continue;
 
-        const float CurrentDotSq = (RawDot * RawDot) / DistToTargetSq;
-        if (CurrentDotSq > MinDotSq)
-        {
-            Candidates.Add({ PotentialTarget, TargetLocation, CurrentDotSq });
-        }
+        const float RawTargetDot = FVector::DotProduct(CameraForward, ToTarget);
+        const float CurrentDotSq = (RawTargetDot > 0.0f) ? ((RawTargetDot * RawTargetDot) / DistToTargetSq) : ActorDotSq;
+
+        Candidates.Add({ PotentialTarget, TargetLocation, CurrentDotSq });
     }
 
     if (Candidates.IsEmpty()) return;
@@ -2052,6 +2139,11 @@ void AHama::Look(const FInputActionValue& Value)
 
 void AHama::JumpActionPressed()
 {
+    bIsJumpButtonHold = true;
+
+    if (GEngine) GEngine->AddOnScreenDebugMessage(-1, 2.0f, FColor::Green,
+        FString::Printf(TEXT("JUMP Pressed | Hold=%d Auto=%d"), bIsJumpButtonHold, bAutoJumpOnHold));
+
     if (HamaComponent)
     {
         if (HamaComponent->IsDowned()) return;
@@ -2066,6 +2158,14 @@ void AHama::JumpActionPressed()
 
     if (GetCharacterMovement()->IsCrouching()) UnCrouch();
     Jump();
+}
+
+void AHama::JumpActionReleased()
+{
+    bIsJumpButtonHold = false;
+    if (GEngine) GEngine->AddOnScreenDebugMessage(-1, 2.0f, FColor::Yellow,
+        FString::Printf(TEXT("JUMP Released | Hold=%d Auto=%d"), bIsJumpButtonHold, bAutoJumpOnHold));
+    StopJumping();
 }
 
 void AHama::CrouchActionPressed(const FInputActionInstance& Instance)
@@ -2211,9 +2311,10 @@ bool AHama::ShouldShowFirstPersonView() const
 
     if (UWorld* World = GetWorld())
     {
-        if (APlayerController* PC = World->GetFirstPlayerController())
+        for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
         {
-            if (PC->IsLocalController() && PC->GetViewTarget() == this)
+            const APlayerController* PC = It->Get();
+            if (PC && PC->IsLocalController() && PC->GetViewTarget() == this)
             {
                 return bIsInFirstPerson;
             }
@@ -2243,12 +2344,16 @@ void AHama::SwitchCameraPressed(const FInputActionInstance& Instance)
             bIsHoldedTrigger = true;
             bIsInFirstPerson = !bIsInFirstPerson;
 
-            UpdateCameraAndMeshVisibility();
-
-            if (!HasAuthority())
+            if (HasAuthority())
+            {
+                MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsInFirstPerson, this);
+            }
+            else
             {
                 Server_SetFirstPersonState(bIsInFirstPerson);
             }
+
+            UpdateCameraAndMeshVisibility();
         }
     }
 }
@@ -2366,24 +2471,56 @@ void AHama::AbilityActionPressed()
 
 void AHama::ApplyRoleVisuals(EHamaAbilityType NewRole)
 {
-    if (!GetMesh()) return;
+    USkeletalMeshComponent* MeshComp = GetMesh();
+    if (!MeshComp) return;
 
-    if (const FRoleVisualData* VisualData = RoleVisuals.Find(NewRole))
+    const FRoleVisualData* VisualData = RoleVisuals.Find(NewRole);
+    if (!VisualData) return;
+
+    bool bNeedsAsyncLoad = false;
+    TArray<FSoftObjectPath> AssetsToLoad;
+
+    if (!VisualData->RoleMesh.IsNull())
     {
-        if (!VisualData->RoleMesh.IsNull())
+        if (USkeletalMesh* LoadedMesh = VisualData->RoleMesh.Get())
         {
-            if (USkeletalMesh* LoadedMesh = VisualData->RoleMesh.LoadSynchronous())
-            {
-                GetMesh()->SetSkeletalMesh(LoadedMesh);
-            }
+            MeshComp->SetSkeletalMesh(LoadedMesh);
         }
-
-        if (!VisualData->RoleAnimBP.IsNull())
+        else
         {
-            if (UClass* LoadedAnimClass = VisualData->RoleAnimBP.LoadSynchronous())
-            {
-                GetMesh()->SetAnimInstanceClass(LoadedAnimClass);
-            }
+            AssetsToLoad.Add(VisualData->RoleMesh.ToSoftObjectPath());
+            bNeedsAsyncLoad = true;
+        }
+    }
+
+    if (!VisualData->RoleAnimBP.IsNull())
+    {
+        if (UClass* LoadedAnimClass = VisualData->RoleAnimBP.Get())
+        {
+            MeshComp->SetAnimInstanceClass(LoadedAnimClass);
+        }
+        else
+        {
+            AssetsToLoad.Add(VisualData->RoleAnimBP.ToSoftObjectPath());
+            bNeedsAsyncLoad = true;
+        }
+    }
+
+    if (bNeedsAsyncLoad && !RoleVisualsStreamHandle.IsValid())
+    {
+        if (UAssetManager* AssetMgr = UAssetManager::GetIfInitialized())
+        {
+            TWeakObjectPtr<AHama> WeakThis(this);
+            RoleVisualsStreamHandle = AssetMgr->GetStreamableManager().RequestAsyncLoad(
+                AssetsToLoad,
+                FStreamableDelegate::CreateLambda([WeakThis, NewRole]()
+                    {
+                        if (AHama* StrongThis = WeakThis.Get())
+                        {
+                            StrongThis->ApplyRoleVisuals(NewRole);
+                        }
+                    })
+            );
         }
     }
 }
@@ -2602,6 +2739,7 @@ void AHama::HandleDeath()
 {
     if (!HasAuthority()) return;
 
+    GetWorldTimerManager().ClearTimer(CrossHairTimerHandle);
     GetWorldTimerManager().ClearTimer(PerkDrinkTimerHandle);
     PendingPerkID = NAME_None;
 
@@ -3708,6 +3846,7 @@ void AHama::SetShoppingFreeActive(bool bActive)
     if (!HasAuthority()) return;
 
     bIsShoppingFree = bActive;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsShoppingFree, this);
 
     if (IsLocallyControlled())
     {
