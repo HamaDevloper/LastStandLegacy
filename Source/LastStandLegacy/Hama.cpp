@@ -308,14 +308,6 @@ void AHama::Landed(const FHitResult& Hit)
 {
     Super::Landed(Hit);
 
-#if !UE_BUILD_SHIPPING
-    if (GEngine)
-    {
-        GEngine->AddOnScreenDebugMessage(-1, 2.0f, FColor::Cyan,
-            FString::Printf(TEXT("LANDED | Hold=%d Auto=%d bPressedJump=%d"), bIsJumpButtonHold, bAutoJumpOnHold, bPressedJump));
-    }
-#endif
-
     const bool bBlockingAutoJump = bAutoJumpOnHold && bIsJumpButtonHold;
     if (HamaComponent && !bBlockingAutoJump)
     {
@@ -2868,9 +2860,6 @@ void AHama::JumpActionPressed()
 {
     bIsJumpButtonHold = true;
 
-    if (GEngine) GEngine->AddOnScreenDebugMessage(-1, 2.0f, FColor::Green,
-        FString::Printf(TEXT("JUMP Pressed | Hold=%d Auto=%d"), bIsJumpButtonHold, bAutoJumpOnHold));
-
     if (HamaComponent)
     {
         if (HamaComponent->IsDowned()) return;
@@ -2890,8 +2879,6 @@ void AHama::JumpActionPressed()
 void AHama::JumpActionReleased()
 {
     bIsJumpButtonHold = false;
-    if (GEngine) GEngine->AddOnScreenDebugMessage(-1, 2.0f, FColor::Yellow,
-        FString::Printf(TEXT("JUMP Released | Hold=%d Auto=%d"), bIsJumpButtonHold, bAutoJumpOnHold));
     StopJumping();
 }
 
@@ -2951,6 +2938,27 @@ void AHama::CrouchActionReleased(const FInputActionInstance& Instance)
                 {
                     Crouch();
                 }
+            }
+        }
+    }
+}
+
+void AHama::OnStartCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust)
+{
+    Super::OnStartCrouch(HalfHeightAdjust, ScaledHalfHeightAdjust);
+
+    if (!HasAuthority() || bIsDead || IsDowned()) return;
+    if (HamaComponent && (HamaComponent->IsSlide() || HamaComponent->IsDiving())) return;
+
+    TArray<AActor*> OverlappingPerks;
+    GetOverlappingActors(OverlappingPerks, ABasePerk::StaticClass());
+    for (AActor* Actor : OverlappingPerks)
+    {
+        if (ABasePerk* Perk = Cast<ABasePerk>(Actor))
+        {
+            if (Perk->TryClaimLooseChange(this))
+            {
+                break;
             }
         }
     }
@@ -4608,6 +4616,14 @@ void AHama::SetEagleEyeOutlineEnabled(bool bEnabled)
 
     ApplyToCamera(FPCamera);
     ApplyToCamera(TPCamera);
+}
+
+void AHama::Client_PlayLooseChangeSound_Implementation(USoundBase* Sound)
+{
+    if (Sound && IsLocallyControlled())
+    {
+        UGameplayStatics::PlaySound2D(this, Sound);
+    }
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -75,6 +75,32 @@ void ABasePerk::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetim
     DOREPLIFETIME_WITH_PARAMS_FAST(ABasePerk, bIsDepleted, PushParams);
 }
 
+bool ABasePerk::TryClaimLooseChange(AHama* InteractingPlayer)
+{
+    if (!IsValid(InteractingPlayer) || bLooseChangeClaimed || !HasAuthority() || InteractingPlayer->IsDowned() || InteractingPlayer->bIsDead) return false;
+    if (!IsWithinRange(InteractingPlayer, this)) return false;
+
+    AHamaPlayerState* PS = InteractingPlayer->GetPlayerState<AHamaPlayerState>();
+    if (!PS) return false;
+
+    PS->AddPoints(100);
+    bLooseChangeClaimed = true;
+
+    if (CrouchPointsSound)
+    {
+        if (InteractingPlayer->IsLocallyControlled())
+        {
+            UGameplayStatics::PlaySound2D(this, CrouchPointsSound);
+        }
+        else
+        {
+            InteractingPlayer->Client_PlayLooseChangeSound(CrouchPointsSound);
+        }
+    }
+
+    return true;
+}
+
 int32 ABasePerk::GetCurrentCost(const AHama* Player) const
 {
     if (Player && Player->IsShoppingFreeActive())

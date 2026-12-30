@@ -55,6 +55,9 @@ protected:
     TObjectPtr<USoundBase> RejectSound;
 
     UPROPERTY(EditDefaultsOnly, Category = "Perk|Audio")
+    TObjectPtr<USoundBase> CrouchPointsSound = nullptr;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Perk|Audio")
     TObjectPtr<USoundBase> PowerDownSound;
 
     int32 SoloUsesLeftForQuickRevive = 3;
@@ -77,6 +80,7 @@ public:
     bool IsPerkDepleted() const { return bIsDepleted; }
     UStaticMesh* GetBottleMesh() const { return BottleMesh; }
 
+    bool TryClaimLooseChange(AHama* InteractingPlayer);
 private:
     static constexpr float MaxInteractDistanceSq = 250.0f * 250.0f;
 
@@ -92,4 +96,6 @@ private:
     ALastStandLegacyGameState* GetCachedGameState();
     FText CachedInteractKey;
     bool IsSoloQuickRevive(const ALastStandLegacyGameState* GS) const;
+
+    bool bLooseChangeClaimed = false;
 };

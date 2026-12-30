@@ -361,6 +361,7 @@ protected:
     virtual float TakeDamage(float DamageAmount, struct FDamageEvent const& DamageEvent, class AController* EventInstigator, class AActor* DamageCauser) override;
     virtual void OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PrevCustomMode) override;
     virtual void NotifyControllerChanged() override;
+    virtual void OnStartCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust);
 
     UFUNCTION()
     void OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon = nullptr);
@@ -821,4 +822,8 @@ protected:
     void ExecutePostSwapActions();
     void RejectSwapRequest(bool bCancelActiveServerSwap);
     void ForceRemoveDeathMachineImmediate();
+
+public:
+    UFUNCTION(Client, Unreliable)
+    void Client_PlayLooseChangeSound(USoundBase* Sound);
 };
