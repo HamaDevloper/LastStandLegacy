@@ -128,7 +128,7 @@ void AZombie::BeginPlay()
             MeshComp->bCastFarShadow = false;
             MeshComp->bCastInsetShadow = false;
             MeshComp->bAffectDistanceFieldLighting = false;
-            MeshComp->SetMinLOD(1);
+            MeshComp->OverrideMinLOD(1);
         }
         else
         {
@@ -138,8 +138,11 @@ void AZombie::BeginPlay()
         }
     }
 
-    CachedDirector = GetWorld()->GetSubsystem<UZombieDirectorSubsystem>();
-
+    if (UWorld* World = GetWorld())
+    {
+        CachedDirector = GetWorld()->GetSubsystem<UZombieDirectorSubsystem>();
+    }
+  
     if (!HasAuthority())
     {
         if (PoolState == EZombiePoolState::Alive && CachedDirector && !bRegisteredWithDirector)

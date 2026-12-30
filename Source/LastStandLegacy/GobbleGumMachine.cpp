@@ -338,7 +338,6 @@ void AGobbleGumMachine::ResetMachine()
 
     FlushNetDormancy();
     ForceNetUpdate();
-    SetNetDormancy(DORM_DormantAll);
 
     HandleVisualStateChanged(MachineState);
 }

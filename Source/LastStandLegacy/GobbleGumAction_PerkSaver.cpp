@@ -9,7 +9,6 @@ UGobbleGumAction_PerkSaver::UGobbleGumAction_PerkSaver()
 void UGobbleGumAction_PerkSaver::ActivateAction_Implementation(ACharacter* CharacterOwner)
 {
     if (!CharacterOwner || !CharacterOwner->HasAuthority()) return;
-
     if (bIsActive) return;
 
     UGobbleGumComponent* GumComp = CharacterOwner->FindComponentByClass<UGobbleGumComponent>();

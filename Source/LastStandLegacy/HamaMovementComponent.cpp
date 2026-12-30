@@ -67,6 +67,37 @@ float UHamaMovementComponent::GetMaxAcceleration() const
     return Super::GetMaxAcceleration();
 }
 
+void UHamaMovementComponent::ResetMovementFlags()
+{
+    const bool bHadActiveState =
+        bSlide || bDiving || bSprinting || bPrevSlide || bPrevDiving || bPrevSprinting;
+
+    // ١. ڕیستکردنی فلەگەکانی جووڵە و stateی پێشوو
+    // تێبینی: bDowned ڕیست ناکەین چونکە هی HealthComponentـە
+    bSprinting = false;
+    bAiming = false;
+    bDiving = false;
+    bSlide = false;
+    bWasSliding = false;
+    bWasDiving = false;
+    bPrevSlide = false;
+    bPrevDiving = false;
+    bPrevSprinting = false;
+
+    // ٢. گەڕاندنەوەی لێکخشاندنی ئەرز ئەگەر لە ناوەڕاستی Slideدا پچڕابێت
+    GroundFriction = DefaultGroundFriction;
+    BrakingDecelerationWalking = DefaultBrakingDecelerationWalking;
+
+    // ٣. تەنها لەسەر سێرڤەر HamaComp ئاگادار دەکەینەوە (تا کلاینتی بێ Controller هەڵەی RPC نەدات)
+    if (bHadActiveState && CharacterOwner && CharacterOwner->HasAuthority())
+    {
+        if (UHamaComponent* HamaComp = GetHamaComp())
+        {
+            HamaComp->SyncStatesFromCMC(false, false, false);
+        }
+    }
+}
+
 FVector UHamaMovementComponent::ScaleInputAcceleration(const FVector& InputAcceleration) const
 {
     if (bSlide || bDiving)

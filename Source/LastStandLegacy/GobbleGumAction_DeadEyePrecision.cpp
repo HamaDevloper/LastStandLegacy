@@ -10,28 +10,28 @@ UGobbleGumAction_DeadEyePrecision::UGobbleGumAction_DeadEyePrecision()
 void UGobbleGumAction_DeadEyePrecision::ActivateAction_Implementation(ACharacter* CharacterOwner)
 {
     if (!CharacterOwner || !CharacterOwner->HasAuthority()) return;
+    if (bIsActive) return;
 
     UWorld* World = GetWorld();
     UGobbleGumComponent* GumComp = CharacterOwner->FindComponentByClass<UGobbleGumComponent>();
 
     if (!World || !GumComp) return;
 
-    const bool bWasActive = bIsActive;
     Super::ActivateAction_Implementation(CharacterOwner);
-    if (!bWasActive) GumComp->ModifyDeadEyeCount(1);
-
     GumComp->ModifyDeadEyeCount(1);
 
     World->GetTimerManager().ClearTimer(DurationTimerHandle);
 
     const float GumDuration = 60.0f;
+
+    TWeakObjectPtr<ACharacter> WeakOwner(CharacterOwner);
     World->GetTimerManager().SetTimer(
         DurationTimerHandle,
-        FTimerDelegate::CreateWeakLambda(this, [this, CharacterOwner]()
+        FTimerDelegate::CreateWeakLambda(this, [this, WeakOwner]()
             {
-                if (IsValid(CharacterOwner))
+                if (ACharacter* ValidOwner = WeakOwner.Get())
                 {
-                    NotifyActionFinished(CharacterOwner);
+                    NotifyActionFinished(ValidOwner);
                 }
             }),
         GumDuration,

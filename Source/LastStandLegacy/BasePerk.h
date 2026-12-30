@@ -88,4 +88,8 @@ private:
 
     TWeakObjectPtr<AHamaPlayerController> CachedPC;
     TWeakObjectPtr<ALastStandLegacyGameState> CachedGS;
+
+    ALastStandLegacyGameState* GetCachedGameState();
+    FText CachedInteractKey;
+    bool IsSoloQuickRevive(const ALastStandLegacyGameState* GS) const;
 };

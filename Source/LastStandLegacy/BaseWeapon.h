@@ -170,6 +170,9 @@ struct FWeaponData : public FTableRowBase
     // RPG: 40 / 25 | Wrecker-6: 25 / 15
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Projectile", meta = (EditCondition = "bIsProjectileWeapon"))
     float SelfDamage = 40.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Ammo")
+    bool bInfiniteAmmo = false;
 };
 
 UCLASS()
@@ -382,6 +385,7 @@ public:
     void HandleFireRight();
     void HandleFireLeft();
     void HandleFireLocal(bool bIsLeftHand = false);
+    void SetWeaponNetActive(bool bActive);
 
 protected:
     FTimerHandle LeftFireTimerHandle;

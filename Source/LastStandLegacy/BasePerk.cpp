@@ -8,7 +8,6 @@
 #include "Kismet/GameplayStatics.h"
 #include "Net/UnrealNetwork.h"
 #include "Net/Core/PushModel/PushModel.h"
-#include "GobbleGumComponent.h"
 
 ABasePerk::ABasePerk()
 {
@@ -39,10 +38,30 @@ ABasePerk::ABasePerk()
     MachineLight->SetIntensity(2500.f);
     MachineLight->SetLightColor(FLinearColor(0.2f, 0.7f, 1.0f));
     MachineLight->PrimaryComponentTick.bCanEverTick = false;
+    MachineLight->SetCastShadows(false);
+    MachineLight->SetAttenuationRadius(300.0f);
 
     PerkID = FName(TEXT("FastHands"));
     PerkCost = 3000;
     BottleMesh = nullptr;
+}
+
+bool ABasePerk::IsSoloQuickRevive(const ALastStandLegacyGameState* GS) const
+{
+    static const FName QuickReviveID(TEXT("QuickRevive"));
+    return GS && GS->bIsSoloMatch && PerkID == QuickReviveID;
+}
+
+ALastStandLegacyGameState* ABasePerk::GetCachedGameState()
+{
+    if (!CachedGS.IsValid())
+    {
+        if (UWorld* World = GetWorld())
+        {
+            CachedGS = World->GetGameState<ALastStandLegacyGameState>();
+        }
+    }
+    return CachedGS.Get();
 }
 
 void ABasePerk::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -72,10 +91,10 @@ bool ABasePerk::CanInteract(AHama* InteractingPlayer)
     if (!InteractingPlayer->SetCanInteract()) return false;
     if (InteractingPlayer->HasPerkID(PerkID)) return false;
 
-    ALastStandLegacyGameState* GS = GetWorld()->GetGameState<ALastStandLegacyGameState>();
+    ALastStandLegacyGameState* GS = GetCachedGameState();
     if (!GS) return false;
 
-    const bool bIsSoloQuickRevive = (PerkID == FName("QuickRevive") && GS->bIsSoloMatch);
+    const bool bIsSoloQuickRevive = IsSoloQuickRevive(GS);
     if (bIsSoloQuickRevive && SoloUsesLeftForQuickRevive <= 0)
     {
         return false;
@@ -89,10 +108,10 @@ bool ABasePerk::Client_PreInteract(AHama* InteractingPlayer)
     if (!InteractingPlayer || !CanInteract(InteractingPlayer)) return false;
     if (!IsWithinRange(InteractingPlayer, this)) return false;
 
-    ALastStandLegacyGameState* GS = GetWorld()->GetGameState<ALastStandLegacyGameState>();
+    ALastStandLegacyGameState* GS = GetCachedGameState();
     if (!GS) return false;
 
-    const bool bIsSoloQuickRevive = (PerkID == FName("QuickRevive") && GS->bIsSoloMatch);
+    const bool bIsSoloQuickRevive = IsSoloQuickRevive(GS);
     if (!bIsSoloQuickRevive && !GS->bIsPowerOn)
     {
         if (RejectSound && InteractingPlayer->IsLocallyControlled())
@@ -119,21 +138,22 @@ bool ABasePerk::Client_PreInteract(AHama* InteractingPlayer)
 void ABasePerk::Interact(AHama* InteractingPlayer)
 {
     if (!HasAuthority() || !IsValid(InteractingPlayer) || !CanInteract(InteractingPlayer)) return;
-
-    ALastStandLegacyGameState* GS = GetWorld()->GetGameState<ALastStandLegacyGameState>();
+   
+    ALastStandLegacyGameState* GS = GetCachedGameState();
     if (!GS) return;
 
     if (!IsWithinRange(InteractingPlayer, this)) return;
 
-    const bool bIsSoloQuickRevive = (PerkID == FName("QuickRevive") && GS->bIsSoloMatch);
+    const bool bIsSoloQuickRevive = IsSoloQuickRevive(GS);
     if (!bIsSoloQuickRevive && !GS->bIsPowerOn) return;
 
     AHamaPlayerState* PS = InteractingPlayer->GetPlayerState<AHamaPlayerState>();
     const int32 Cost = GetCurrentCost(InteractingPlayer);
     if (!PS || PS->GetPoints() < Cost) return;
 
+    if (!InteractingPlayer->Server_StartPerkDrink(this)) return;
+
     PS->RemovePoints(Cost);
-    InteractingPlayer->Server_StartPerkDrink(this);
 
     if (bIsSoloQuickRevive)
     {
@@ -177,46 +197,39 @@ void ABasePerk::OnRep_IsDepleted()
 
 FText ABasePerk::GetInteractMessage(AHama* InteractingPlayer)
 {
-    if (bIsDepleted || !IsValid(InteractingPlayer))
+    if (bIsDepleted || !IsValid(InteractingPlayer) || !InteractingPlayer->IsLocallyControlled())
     {
         return FText::GetEmpty();
     }
 
-    if (!CachedGS.IsValid())
-    {
-        if (UWorld* World = GetWorld())
-        {
-            CachedGS = World->GetGameState<ALastStandLegacyGameState>();
-        }
-    }
-
-    ALastStandLegacyGameState* GS = CachedGS.Get();
+    ALastStandLegacyGameState* GS = GetCachedGameState();
     if (!GS)
     {
         return FText::GetEmpty();
     }
 
-    const bool bIsSoloQuickRevive = (PerkID == FName("QuickRevive") && GS->bIsSoloMatch);
+    const bool bIsSoloQuickRevive = IsSoloQuickRevive(GS);
     if (bIsSoloQuickRevive && SoloUsesLeftForQuickRevive <= 0)
     {
         return FText::GetEmpty();
     }
 
-    if (!CachedPC.IsValid())
+    if (!CachedPC.IsValid() || CachedPC->GetPawn() != InteractingPlayer)
     {
         CachedPC = Cast<AHamaPlayerController>(InteractingPlayer->GetController());
     }
 
     AHamaPlayerController* PC = CachedPC.Get();
     const EInputDeviceBrand CurrentBrand = PC ? PC->CurrentInputBrand : EInputDeviceBrand::KeyboardMouse;
+    const FText CurrentKey = PC ? PC->GetInteractKeyText() : FText::FromString(TEXT("F"));
     const bool bPowerOn = GS->bIsPowerOn;
-    const int32 Cost = GetCurrentCost(InteractingPlayer);
+    const int32 Cost = FMath::Max(0, GetCurrentCost(InteractingPlayer));
 
-    // پشکنینی Cache: ئەگەر کارەبا و نرخ و ئامێرەکە نەگۆڕابن، ڕاستەوخۆ پەیامە کۆنەکە دەگەڕێنێتەوە
     if (bHasCachedMessage &&
         bCachedPowerOn == bPowerOn &&
         CachedCost == Cost &&
-        CachedInputBrand == CurrentBrand)
+        CachedInputBrand == CurrentBrand &&
+        CachedInteractKey.EqualTo(CurrentKey))
     {
         return CachedInteractMessage;
     }
@@ -224,6 +237,7 @@ FText ABasePerk::GetInteractMessage(AHama* InteractingPlayer)
     bCachedPowerOn = bPowerOn;
     CachedCost = Cost;
     CachedInputBrand = CurrentBrand;
+    CachedInteractKey = CurrentKey;
     bHasCachedMessage = true;
 
     if (!bIsSoloQuickRevive && !bPowerOn)
@@ -233,7 +247,7 @@ FText ABasePerk::GetInteractMessage(AHama* InteractingPlayer)
     }
 
     FFormatNamedArguments Args;
-    Args.Add(TEXT("Key"), PC ? PC->GetInteractKeyText() : FText::FromString(TEXT("F")));
+    Args.Add(TEXT("Key"), CurrentKey);
     Args.Add(TEXT("PerkName"), FText::FromName(PerkID));
 
     if (Cost <= 0)

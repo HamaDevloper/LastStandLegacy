@@ -86,8 +86,8 @@ protected:
     float LastServerActivationTime = -1.0f;
     const float ActivationCooldown = 0.4f;
 
-    UPROPERTY(Replicated, BlueprintReadOnly, Category = "GobbleGum|State")
-    bool bHasBoughtThisRound = false;
+   // UPROPERTY(Replicated, BlueprintReadOnly, Category = "GobbleGum|State")
+    //bool bHasBoughtThisRound = false;
 
     UPROPERTY(Transient)
     TObjectPtr<UGobbleGumAction> ActiveActionInstance = nullptr;

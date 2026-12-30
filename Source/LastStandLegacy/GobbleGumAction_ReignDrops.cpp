@@ -9,6 +9,7 @@ UGobbleGumAction_ReignDrops::UGobbleGumAction_ReignDrops()
 void UGobbleGumAction_ReignDrops::ActivateAction_Implementation(ACharacter* CharacterOwner)
 {
     if (!CharacterOwner || !CharacterOwner->HasAuthority()) return;
+    if (bIsActive) return;
 
     Super::ActivateAction_Implementation(CharacterOwner);
 

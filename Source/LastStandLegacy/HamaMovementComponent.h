@@ -21,6 +21,7 @@ public:
     virtual FVector ScaleInputAcceleration(const FVector& InputAcceleration) const override;
     virtual void OnMovementUpdated(float DeltaSeconds, const FVector& OldLocation, const FVector& OldVelocity) override;
     virtual float GetMaxAcceleration() const override;
+    void ResetMovementFlags();
     // -------------------------------------------------------------------------
     // Movement States
     // -------------------------------------------------------------------------

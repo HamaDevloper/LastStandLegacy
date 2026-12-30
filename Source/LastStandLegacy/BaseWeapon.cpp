@@ -30,7 +30,8 @@ ABaseWeapon::ABaseWeapon()
 
     bReplicates = true;
 
-    SetNetUpdateFrequency(33.0f);
+    SetNetDormancy(ENetDormancy::DORM_Awake);
+    SetNetUpdateFrequency(20.0f);
     SetMinNetUpdateFrequency(5.f);
 
     WeaponMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("Mesh"));
@@ -107,7 +108,10 @@ void ABaseWeapon::InitializeWeaponData()
 
     OnWeaponDataInitialized.Broadcast();
 
-    if (!IsRunningDedicatedServer() && WeaponMesh && !CurrentWeaponData.WeaponMeshAsset.IsNull())
+    // Bo projectile weapon la Dedicated Server-ish mesh dabet set bbet bo socket-i muzzle
+    const bool bNeedMeshOnThisMachine = (!IsRunningDedicatedServer() || CurrentWeaponData.bIsProjectileWeapon);
+
+    if (bNeedMeshOnThisMachine && WeaponMesh && !CurrentWeaponData.WeaponMeshAsset.IsNull())
     {
         USkeletalMesh* Mesh = CurrentWeaponData.WeaponMeshAsset.Get();
 
@@ -123,7 +127,12 @@ void ABaseWeapon::InitializeWeaponData()
         {
             WeaponMesh->SetSkeletalMeshAsset(Mesh);
 
-            if (LeftWeaponMesh)
+            if (CurrentWeaponData.bIsProjectileWeapon && IsRunningDedicatedServer())
+            {
+                WeaponMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+            }
+
+            if (!IsRunningDedicatedServer() && LeftWeaponMesh)
             {
                 if (CurrentWeaponData.bIsAkimbo)
                 {
@@ -151,6 +160,12 @@ void ABaseWeapon::EquipWeapon(AHama* NewOwnerCharacter)
 
     SetOwner(NewOwnerCharacter);
     UpdateCachedReferences();
+    SetWeaponNetActive(true);
+
+    if (HasAuthority() && !NewOwnerCharacter->IsLocallyControlled())
+    {
+        Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+    }
 }
 
 void ABaseWeapon::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -242,6 +257,15 @@ void ABaseWeapon::StartFire()
 
 void ABaseWeapon::StartLeftFire()
 {
+#if !UE_BUILD_SHIPPING
+    if (GEngine)
+    {
+        GEngine->AddOnScreenDebugMessage(-1, 4.0f, FColor::Yellow,
+            FString::Printf(TEXT("[StartFire] %s | Owner:%d | Clip:%d | Res:%d | Inf:%d | Reload:%d"),
+                *GetName(), OwnerCharacter != nullptr, CurrentAmmo, ReserveAmmo, IsInfiniteAmmoActive(), bIsReloading));
+    }
+#endif
+
     if (!IsAkimbo() || !OwnerCharacter) return;
     if (GetWorldTimerManager().IsTimerActive(LeftFireTimerHandle)) return;
 
@@ -398,6 +422,8 @@ float ABaseWeapon::CalculateDamageBySurface(const FHitResult& Hit)
 
 bool ABaseWeapon::IsInfiniteAmmoActive() const
 {
+    if (CurrentWeaponData.bInfiniteAmmo) return true;
+
     if (GSCache) return GSCache->bIsGlobalBulletStormActive;
 
     if (UWorld* World = GetWorld())
@@ -601,6 +627,13 @@ void ABaseWeapon::Server_ProcessShot_Implementation(
     if (!OwnerCharacter) return;
     if (bIsLeftHand && !IsAkimbo()) return;
 
+    // Agar server hata esta la reload-da bet, teq reject bka
+    if (bIsReloading)
+    {
+        Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+        return;
+    }
+
     int32& ActiveClipAmmo = (bIsLeftHand && IsAkimbo()) ? LeftCurrentAmmo : CurrentAmmo;
     float& ActiveServerNextTime = bIsLeftHand ? LeftServerNextAllowedFireTime : ServerNextAllowedFireTime;
 
@@ -689,7 +722,7 @@ void ABaseWeapon::Server_ProcessShot_Implementation(
         }
 
         const FTransform SpawnTransform(ProjLaunchDirection.Rotation(), ProjSpawnLocation);
-        APawn* InstigatorPawn = OwnerCharacter; // ئەگەر OwnerCharacter جۆری ACharacter*/APawn* بێت؛ ئەگەر نا Cast<APawn>(OwnerCharacter) بهێڵەوە
+        APawn* InstigatorPawn = OwnerCharacter;
 
         AWeaponProjectile* ServerProjectile = GetWorld()->SpawnActorDeferred<AWeaponProjectile>(
             CurrentWeaponData.ProjectileClass,
@@ -708,7 +741,7 @@ void ABaseWeapon::Server_ProcessShot_Implementation(
             ProjLaunchDirection,
             CurrentWeaponData.ProjectileSpeed,
             CurrentWeaponData.ProjectileGravityScale,
-            Damage, // لە جیاتی CurrentWeaponData.Damage بۆ ئەوەی Pack-a-Punch/Buff بێت (ئەگەر Damage memberـت هەیە)
+            Damage,
             CurrentWeaponData.SplashDamage,
             CurrentWeaponData.ExplosionRadius,
             CurrentWeaponData.SelfDamage,
@@ -925,6 +958,8 @@ void ABaseWeapon::AddReserveAmmo(int32 MaxClipAmmo)
     ReserveAmmo = FMath::Clamp(ReserveAmmo + MaxClipAmmo, 0, CurrentWeaponData.MaxReserveAmmo);
     MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, ReserveAmmo, this);
 
+    FlushNetDormancy();
+
     const bool bEquipped = IsEquipped();
 
     if (bEquipped && OwnerCharacter && OwnerCharacter->IsLocallyControlled())
@@ -1095,19 +1130,38 @@ UAnimMontage* ABaseWeapon::GetReloadMontage() const
 
     if (!CurrentWeaponData.ReloadMontage.IsNull())
     {
-        FString DebugMsg = FString::Printf(TEXT("[%s] ReloadMontage missing from Preload! Synchronous load triggered."), *GetName());
-
+#if !UE_BUILD_SHIPPING
         if (GEngine)
         {
-            GEngine->AddOnScreenDebugMessage(-1, 5.0f, FColor::Yellow, DebugMsg);
+            GEngine->AddOnScreenDebugMessage(-1, 5.0f, FColor::Yellow,
+                FString::Printf(TEXT("[%s] ReloadMontage missing from Preload! Synchronous load triggered."), *GetName()));
         }
-
+#endif
         return CurrentWeaponData.ReloadMontage.LoadSynchronous();
     }
     return nullptr;
 }
 
 // ------------------- RELOAD REFACTOR -------------------
+
+void ABaseWeapon::SetWeaponNetActive(bool bActive)
+{
+    if (!HasAuthority()) return;
+
+    if (bActive)
+    {
+        SetNetDormancy(DORM_Awake);
+        SetNetUpdateFrequency(20.0f); // یان 30.0f بۆ چەکی زۆر خێرا
+        SetMinNetUpdateFrequency(5.0f);
+        FlushNetDormancy();
+    }
+    else
+    {
+        SetNetUpdateFrequency(2.0f);
+        SetMinNetUpdateFrequency(1.0f);
+        SetNetDormancy(DORM_DormantAll);
+    }
+}
 
 bool ABaseWeapon::IsEquipped() const
 {
@@ -1121,12 +1175,14 @@ void ABaseWeapon::RefillAmmo()
 
     const bool bWasEmpty = (CurrentAmmo <= 0 && (!IsAkimbo() || LeftCurrentAmmo <= 0) && ReserveAmmo <= 0);
 
+    FlushNetDormancy();
+
     ReserveAmmo = CurrentWeaponData.MaxReserveAmmo;
     MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, ReserveAmmo, this);
 
     const bool bEquipped = IsEquipped();
 
-    if (bEquipped && OwnerCharacter->IsLocallyControlled())
+    if (bEquipped && OwnerCharacter && OwnerCharacter->IsLocallyControlled())
     {
         OnAmmoChanged.ExecuteIfBound(CurrentAmmo, ReserveAmmo);
 
@@ -1146,9 +1202,11 @@ void ABaseWeapon::RefillAmmo()
 void ABaseWeapon::Client_OnAmmoRefilled_Implementation(bool bWasEmpty, bool bIsCurrentWeapon, int32 NewReserveAmmo)
 {
     if (!OwnerCharacter || !OwnerCharacter->IsLocallyControlled()) return;
-    if (!bIsCurrentWeapon || !IsEquipped()) return;
-
+   
     ReserveAmmo = NewReserveAmmo;
+
+    if (!bIsCurrentWeapon || !IsEquipped()) return;
+  
     OnAmmoChanged.ExecuteIfBound(CurrentAmmo, ReserveAmmo);
 
     if (bWasEmpty || (CurrentAmmo <= 0 && (!IsAkimbo() || LeftCurrentAmmo <= 0)))
@@ -1182,7 +1240,7 @@ void ABaseWeapon::Reload()
         return;
     }
 
-    if (bBothClipsFull || bIsReloading || !OwnerCharacter || !OwnerCharacter->IsLocallyControlled()) return;
+    if (bBothClipsFull || !IsEquipped() || bIsReloading || !OwnerCharacter || !OwnerCharacter->IsLocallyControlled()) return;
 
     GetWorldTimerManager().ClearTimer(ReloadTimerHandle);
     bIsReloading = true;
@@ -1211,6 +1269,11 @@ void ABaseWeapon::Reload()
 
 void ABaseWeapon::ServerReload_Implementation()
 {
+    if (!OwnerCharacter || OwnerCharacter->bIsDead) return;
+    if (!IsEquipped() || bIsReloading || ReserveAmmo <= 0) return;
+
+    const bool bBothClipsFull = (CurrentAmmo >= MaxAmmoInClip && (!IsAkimbo() || LeftCurrentAmmo >= MaxAmmoInClip));
+    if (bBothClipsFull) return;
     bIsReloading = true;
     MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, bIsReloading, this);
 
@@ -1257,6 +1320,8 @@ void ABaseWeapon::Server_ReloadComplete()
     CurrentAmmo += RightToMove;
     ReserveAmmo -= RightToMove;
 
+    FlushNetDormancy();
+
     if (IsAkimbo() && ReserveAmmo > 0)
     {
         const int32 LeftToMove = FMath::Min(MaxAmmoInClip - LeftCurrentAmmo, ReserveAmmo);
@@ -1284,6 +1349,7 @@ void ABaseWeapon::Server_ReloadComplete()
         }
         else
         {
+            Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
             OnRep_Reload();
         }
     }
@@ -1371,21 +1437,37 @@ void ABaseWeapon::RestoreAmmoFromRewind(int32 TargetClipAmmo, int32 TargetReserv
         CancelReload();
     }
 
+    bool bChanged = false;
+
     if (CurrentAmmo != NewClipAmmo)
     {
         CurrentAmmo = NewClipAmmo;
         MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, CurrentAmmo, this);
+        bChanged = true;
     }
 
     if (ReserveAmmo != NewReserveAmmo)
     {
         ReserveAmmo = NewReserveAmmo;
         MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, ReserveAmmo, this);
+        bChanged = true;
     }
 
-    if (OwnerCharacter && OwnerCharacter->IsLocallyControlled())
+    if (bChanged)
     {
-        OnAmmoChanged.ExecuteIfBound(CurrentAmmo, ReserveAmmo);
+        FlushNetDormancy();
+
+        if (OwnerCharacter)
+        {
+            if (OwnerCharacter->IsLocallyControlled())
+            {
+                OnAmmoChanged.ExecuteIfBound(CurrentAmmo, ReserveAmmo);
+            }
+            else
+            {
+                Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+            }
+        }
     }
 }
 

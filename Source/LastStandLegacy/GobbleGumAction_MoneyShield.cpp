@@ -9,16 +9,15 @@ UGobbleGumAction_MoneyShield::UGobbleGumAction_MoneyShield()
 void UGobbleGumAction_MoneyShield::ActivateAction_Implementation(ACharacter* CharacterOwner)
 {
     if (!CharacterOwner || !CharacterOwner->HasAuthority()) return;
-
+    if (bIsActive) return;
     UWorld* World = GetWorld();
     UGobbleGumComponent* Gum = CharacterOwner->FindComponentByClass<UGobbleGumComponent>();
     if (!World || !Gum) return;
 
     CachedGumComp = Gum;
 
-    const bool bWasActive = bIsActive;
     Super::ActivateAction_Implementation(CharacterOwner);
-    if (!bWasActive) Gum->ModifyMoneyShield(1);
+    Gum->ModifyMoneyShield(1);
 
     World->GetTimerManager().ClearTimer(MoneyShieldTimer);
 

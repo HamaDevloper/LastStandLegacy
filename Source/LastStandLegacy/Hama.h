@@ -221,11 +221,11 @@ protected:
     UFUNCTION(Server, Reliable)
     void Server_SwapWeapon(ABaseWeapon* NewWeapon);
 
-    UFUNCTION(NetMulticast, Reliable)
+    UFUNCTION(NetMulticast, Unreliable)
     void Multicast_PlaySwapMontage(float PlayRate);
 
-    UFUNCTION(NetMulticast, Reliable)
-    void Multicast_StopSwapMontage();
+    UFUNCTION(NetMulticast, Unreliable)
+    void Multicast_StopSwapMontage(bool bIncludeOwner);
 
     UFUNCTION()
     void OnSwapWeaponMontageEnded(UAnimMontage* Montage, bool bInterrupted);
@@ -239,8 +239,6 @@ public:
         void HandleDownStateChanged(bool bIsDown);
         void EquipDownedWeapon();
         void RestorePreDownWeapon();
-
-        virtual void Destroyed() override;
 
     // -----------------------------------------------------------------------------
     // Input Mapping & Actions
@@ -362,6 +360,7 @@ protected:
     virtual void OnRep_Controller() override;
     virtual float TakeDamage(float DamageAmount, struct FDamageEvent const& DamageEvent, class AController* EventInstigator, class AActor* DamageCauser) override;
     virtual void OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PrevCustomMode) override;
+    virtual void NotifyControllerChanged() override;
 
     UFUNCTION()
     void OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon = nullptr);
@@ -531,7 +530,7 @@ public:
         void OnDrinkPerkAnimationCompleteFromMontage(UAnimMontage * Montage, bool bInterrupted);
 
         void AddPerkByID(FName PerkID);
-        void Server_StartPerkDrink(ABasePerk * TargetPerk);
+        bool Server_StartPerkDrink(ABasePerk * TargetPerk);
 
         bool HasPerkID(FName PerkIDToCheck) const { return OwnedPerks.Contains(PerkIDToCheck); }
         FName GetPendingPerkID() const { return PendingPerkID; }
@@ -787,4 +786,39 @@ private:
 public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Jump")
     bool bAutoJumpOnHold = false;
+
+protected:
+    // لە بەشی protected یان private:
+// PendingWeaponForSwap وەک پێشبینیی لۆکاڵ/کلاینت دەمێنێتەوە تا کۆدەکانی تر تێکنەچن
+    UPROPERTY(Transient)
+    TObjectPtr<ABaseWeapon> ServerPendingWeapon = nullptr;
+
+    double ServerPendingSwapStartTime = 0.0;
+    double LastServerSwapRequestTime = 0.0;
+    double LastServerCancelSwapTime = 0.0;
+
+    bool bIsEndingDeathMachine = false;
+    FTimerHandle PendingSwapCompleteTimerHandle;
+
+    // دەبێت بەپێی شوێنی AnimNotifyـی ناو SwapWeaponMontage ڕێکی بخەیت (بۆ نموونە کاتی Notify دابەش کاتی گشتی Montage)
+    UPROPERTY(EditDefaultsOnly, Category = "Weapon|Swap", meta = (ClampMin = "0.05", ClampMax = "0.95"))
+    float MinSwapNotifyNormalizedTime = 0.40f;
+
+    bool ShouldHideCurrentWeapon() const;
+    ABaseWeapon* GetBestAvailableWeapon() const;
+    void ForceCancelSwapOnServer(bool bIncludeOwner, bool bAllowClearDMEndTimers = false);
+    float GetMinSwapNotifyDuration() const;
+
+    UFUNCTION(Client, Reliable)
+    void Client_RollbackSwap(ABaseWeapon* AuthoritativeWeapon);
+
+    bool bPendingPostSwapActions = false;
+    TWeakObjectPtr<ABaseWeapon> ExpectedPostSwapWeapon;
+
+    double LastServerRollbackSentTime = 0.0;
+    double LastMulticastStopTime = 0.0;
+
+    void ExecutePostSwapActions();
+    void RejectSwapRequest(bool bCancelActiveServerSwap);
+    void ForceRemoveDeathMachineImmediate();
 };

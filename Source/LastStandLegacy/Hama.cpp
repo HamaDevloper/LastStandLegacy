@@ -123,20 +123,34 @@ void AHama::BeginPlay()
             }
         }
 
-        CreateDefaultWeapon();
         InitializeDownedWeapon();
     }
 }
 
 void AHama::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-    Super::EndPlay(EndPlayReason);
-    GetWorldTimerManager().ClearTimer(CrossHairTimerHandle);
-    GetWorldTimerManager().ClearTimer(InteractTimerHandle);
-    
+    UWorld* World = GetWorld();
+
+    if (World)
+    {
+        FTimerManager& TimerManager = World->GetTimerManager();
+        TimerManager.ClearTimer(CrossHairTimerHandle);
+        TimerManager.ClearTimer(InteractTimerHandle);
+        TimerManager.ClearTimer(DeathMachineTimerHandle);
+        TimerManager.ClearTimer(SwapFailSafeHandle);
+        TimerManager.ClearTimer(PendingSwapCompleteTimerHandle);
+        TimerManager.ClearAllTimersForObject(this);
+    }
+
+    // ٢. کارە سێرڤەر-تایبەتەکان پێش Super تا هێشتا ناونیشان و کۆمپۆنێنتەکان دروستن
     if (HasAuthority())
     {
-        if (UWorld* World = GetWorld())
+        if (HealthComponent)
+        {
+            HealthComponent->OnDownStateChanged.RemoveAll(this);
+        }
+
+        if (World)
         {
             if (UZombieDirectorSubsystem* Director = World->GetSubsystem<UZombieDirectorSubsystem>())
             {
@@ -144,16 +158,94 @@ void AHama::EndPlay(const EEndPlayReason::Type EndPlayReason)
             }
         }
 
+        // دڵنیابە ناو خودی ClearAllReviveTimers() پشکنینی GetWorld()ی تێدایە
         ClearAllReviveTimers();
     }
 
-    if (OwnerController && OwnerController->GetLocalPlayer())
+    // ٣. لابردنی Delegateی Enhanced Input بە شێوەی سەلامەت (هەم OwnerController و هەم GetController)
+    APlayerController* PC = IsValid(OwnerController) ? OwnerController.Get() : Cast<APlayerController>(GetController());
+    if (IsValid(PC))
     {
-        if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(OwnerController->GetLocalPlayer()))
+        if (ULocalPlayer* LocalPlayer = PC->GetLocalPlayer())
         {
-            Subsystem->ControlMappingsRebuiltDelegate.RemoveDynamic(this, &AHama::CacheGamepadAimKeys);
+            if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(LocalPlayer))
+            {
+                Subsystem->ControlMappingsRebuiltDelegate.RemoveDynamic(this, &AHama::CacheGamepadAimKeys);
+            }
         }
     }
+
+    // ٤. ڕاگرتنی مۆنتاژی گۆڕینی چەک و لابردنی Delegateـەکەی
+    if (UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
+    {
+        if (SwapWeaponMontage)
+        {
+            FOnMontageEnded EmptyDelegate;
+            AnimInstance->Montage_SetEndDelegate(EmptyDelegate, SwapWeaponMontage);
+            if (AnimInstance->Montage_IsPlaying(SwapWeaponMontage))
+            {
+                AnimInstance->Montage_Stop(0.0f, SwapWeaponMontage);
+            }
+        }
+    }
+
+    // ٥. کۆکردنەوەی هەموو چەکەکان بێ دووبارەبوونەوە تا Delegateەکانیان Unbind و لە کاتی پێویستدا Destroy بکرێن
+    TArray<ABaseWeapon*, TInlineAllocator<6>> UniqueWeapons;
+    auto AddUniqueWeapon = [&UniqueWeapons](ABaseWeapon* Weapon)
+        {
+            if (IsValid(Weapon))
+            {
+                UniqueWeapons.AddUnique(Weapon);
+            }
+        };
+
+    AddUniqueWeapon(CurrentWeapon);
+    AddUniqueWeapon(PrimaryWeapon);
+    AddUniqueWeapon(SecondaryWeapon);
+    AddUniqueWeapon(ThirdWeapon);
+    AddUniqueWeapon(ActiveDeathMachine);
+    AddUniqueWeapon(DownedWeaponInstance);
+
+    for (ABaseWeapon* Weapon : UniqueWeapons)
+    {
+        Weapon->OnAmmoChanged.Unbind();
+        Weapon->OnWeaponDataInitialized.RemoveAll(this);
+        Weapon->ForceStopFire();
+        if (Weapon->IsReloading())
+        {
+            Weapon->CancelReload();
+        }
+    }
+
+    if (HasAuthority() &&
+        (EndPlayReason == EEndPlayReason::Destroyed || EndPlayReason == EEndPlayReason::RemovedFromWorld))
+    {
+        for (ABaseWeapon* Weapon : UniqueWeapons)
+        {
+            if (IsValid(Weapon))
+            {
+                Weapon->Destroy();
+            }
+        }
+    }
+
+    bIsFireButtonHold = false;
+    bIsAimButtonHold = false;
+    bPendingPostSwapActions = false;
+    ExpectedPostSwapWeapon.Reset();
+
+    CurrentWeapon = nullptr;
+    PrimaryWeapon = nullptr;
+    SecondaryWeapon = nullptr;
+    ThirdWeapon = nullptr;
+    ActiveDeathMachine = nullptr;
+    DownedWeaponInstance = nullptr;
+    PreDownWeapon = nullptr;
+    PreDeathMachineWeapon = nullptr;
+    PendingWeaponForSwap = nullptr;
+    ServerPendingWeapon = nullptr;
+
+    Super::EndPlay(EndPlayReason);
 }
 
 void AHama::OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PrevCustomMode)
@@ -244,25 +336,133 @@ void AHama::PossessedBy(AController* NewController)
 
     StartCrossHairTimer();
 
-    if (HasAuthority())
+    if (HasAuthority() && !bIsDead)
     {
-        TryRestoreLegacyKeeperWeapons();
+        if (!IsValid(PrimaryWeapon) && !IsValid(SecondaryWeapon) && !IsValid(ThirdWeapon))
+        {
+            CreateDefaultWeapon();
+        }
+        else
+        {
+            TryRestoreLegacyKeeperWeapons();
+        }
     }
 }
 
 void AHama::UnPossessed()
 {
-    Super::UnPossessed();
+    // ١. هەموو شتێک کە پێویستی بە GetController() یان IsLocallyControlled() هەیە، دەبێت پێش Super بێت
+    if (HasAuthority())
+    {
+        ForceCancelSwapOnServer(true, true);
+        ForceRemoveDeathMachineImmediate();
+
+        if (HamaAbilityComponent)
+        {
+            HamaAbilityComponent->StopAllAbilities();
+        }
+
+        if (UWorld* World = GetWorld())
+        {
+            World->GetTimerManager().ClearTimer(DeathMachineTimerHandle);
+            World->GetTimerManager().ClearTimer(SwapFailSafeHandle);
+            World->GetTimerManager().ClearTimer(PendingSwapCompleteTimerHandle);
+        }
+    }
+
+    if (IsValid(CurrentWeapon))
+    {
+        CurrentWeapon->ForceStopFire();
+        if (CurrentWeapon->IsReloading())
+        {
+            CurrentWeapon->CancelReload();
+        }
+        // ئەگەر Pawn لە دنیای یاری دەمێنێتەوە بێ خاوەن، Replicationی چەکەکە بوەستێنە
+        if (HasAuthority())
+        {
+            CurrentWeapon->SetWeaponNetActive(false);
+        }
+    }
+
+    if (IsSprinting())
+    {
+        StopSprint();
+    }
+
+    bIsFireButtonHold = false;
+    bIsAimButtonHold = false;
+    bPendingPostSwapActions = false;
+    ExpectedPostSwapWeapon.Reset();
+
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().ClearTimer(CrossHairTimerHandle);
+        World->GetTimerManager().ClearTimer(InteractTimerHandle);
+    }
 
     if (UHamaMovementComponent* MoveComp = HamaMovementComponent)
     {
         MoveComp->StopMovementImmediately();
         MoveComp->ClearAccumulatedForces();
+        // تێبینی: ئەگەر لە UHamaMovementComponentدا فلەگی وەک slide/dive/aim هەن، لێرە ریستیان بکەوە
     }
 
-    GetWorldTimerManager().ClearTimer(CrossHairTimerHandle);
-
     ConsumeMovementInputVector();
+
+    Super::UnPossessed();
+}
+
+void AHama::NotifyControllerChanged()
+{
+    Super::NotifyControllerChanged();
+
+    if (!GetController())
+    {
+        if (UHamaMovementComponent* MoveComp = HamaMovementComponent)
+        {
+            MoveComp->ResetMovementFlags();
+        }
+
+        if (UWorld* World = GetWorld())
+        {
+            World->GetTimerManager().ClearTimer(CrossHairTimerHandle);
+            World->GetTimerManager().ClearTimer(InteractTimerHandle);
+        }
+
+        bIsFireButtonHold = false;
+        bIsAimButtonHold = false;
+        bPendingPostSwapActions = false;
+        ExpectedPostSwapWeapon.Reset();
+
+        if (IsValid(CurrentWeapon))
+        {
+            CurrentWeapon->ForceStopFire();
+            if (CurrentWeapon->IsReloading())
+            {
+                CurrentWeapon->CancelReload();
+            }
+        }
+
+        if (IsValid(PendingWeaponForSwap) && PendingWeaponForSwap != CurrentWeapon)
+        {
+            PendingWeaponForSwap->SetActorHiddenInGame(true);
+            if (PendingWeaponForSwap->LeftWeaponMesh)
+            {
+                PendingWeaponForSwap->LeftWeaponMesh->SetHiddenInGame(true);
+            }
+        }
+        PendingWeaponForSwap = nullptr;
+
+        if (UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
+        {
+            if (SwapWeaponMontage && AnimInstance->Montage_IsPlaying(SwapWeaponMontage))
+            {
+                FOnMontageEnded EmptyDelegate;
+                AnimInstance->Montage_SetEndDelegate(EmptyDelegate, SwapWeaponMontage);
+                AnimInstance->Montage_Stop(0.1f, SwapWeaponMontage);
+            }
+        }
+    }
 }
 
 void AHama::OnRep_Controller()
@@ -625,7 +825,7 @@ TArray<TSubclassOf<ABaseWeapon>> AHama::GetWeaponsForLegacyKeeper() const
 
 bool AHama::TryRestoreLegacyKeeperWeapons()
 {
-    if (!HasAuthority()) return false;
+    if (!HasAuthority() || bIsDead || IsDowned()) return false;
 
     AHamaPlayerState* PS = GetPlayerState<AHamaPlayerState>();
     if (!PS || !PS->HasPendingLegacyLoadout())
@@ -633,99 +833,85 @@ bool AHama::TryRestoreLegacyKeeperWeapons()
         return false;
     }
 
-    TArray<TSubclassOf<ABaseWeapon>> RestoredClasses = PS->ConsumePendingLegacyLoadout();
-    if (RestoredClasses.Num() == 0)
-    {
-        return false;
-    }
+    TArray<TSubclassOf<ABaseWeapon>> RawClasses = PS->ConsumePendingLegacyLoadout();
+    TArray<TSubclassOf<ABaseWeapon>, TInlineAllocator<2>> ValidClasses;
 
-    // ئەگەر CreateDefaultWeapon لە BeginPlay دەمانچەی سەرەتایی دروست کردبێت، پاقژی دەکەینەوە
-    if (IsValid(PrimaryWeapon))
+    for (TSubclassOf<ABaseWeapon> WeaponClass : RawClasses)
     {
-        if (CurrentWeapon == PrimaryWeapon)
+        if (WeaponClass && !ValidClasses.Contains(WeaponClass))
         {
-            CurrentWeapon = nullptr;
-            MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
-        }
-        PrimaryWeapon->Destroy();
-        PrimaryWeapon = nullptr;
-        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PrimaryWeapon, this);
-    }
-
-    const int32 MaxRestoreCount = FMath::Min(RestoredClasses.Num(), 2);
-    for (int32 i = 0; i < MaxRestoreCount; ++i)
-    {
-        if (RestoredClasses[i])
-        {
-            GiveWeapon(RestoredClasses[i]);
-            if (IsValid(CurrentWeapon))
+            ValidClasses.Add(WeaponClass);
+            if (ValidClasses.Num() >= 2)
             {
-                CurrentWeapon->RefillAmmo();
+                break;
             }
         }
     }
 
+    if (ValidClasses.Num() == 0)
+    {
+        return false;
+    }
+
+    ForceCancelSwapOnServer(true, true);
+
+    ABaseWeapon* OldWeapon = CurrentWeapon;
+    TArray<ABaseWeapon*, TInlineAllocator<3>> OldSlots = { PrimaryWeapon, SecondaryWeapon, ThirdWeapon };
+
+    PrimaryWeapon = nullptr;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PrimaryWeapon, this);
+    SecondaryWeapon = nullptr;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, SecondaryWeapon, this);
+    ThirdWeapon = nullptr;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ThirdWeapon, this);
+
+    CurrentWeapon = nullptr;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
+    OnRep_CurrentWeapon(OldWeapon);
+
+    for (ABaseWeapon* OldSlotWeapon : OldSlots)
+    {
+        if (IsValid(OldSlotWeapon))
+        {
+            OldSlotWeapon->OnAmmoChanged.Unbind();
+            OldSlotWeapon->OnWeaponDataInitialized.RemoveAll(this);
+            OldSlotWeapon->ForceStopFire();
+            if (OldSlotWeapon->IsReloading())
+            {
+                OldSlotWeapon->CancelReload();
+            }
+            OldSlotWeapon->Destroy();
+        }
+    }
+
+    int32 RestoredCount = 0;
+    for (TSubclassOf<ABaseWeapon> WeaponClass : ValidClasses)
+    {
+        ABaseWeapon* WeaponBeforeGive = CurrentWeapon;
+        GiveWeapon(WeaponClass);
+
+        if (IsValid(CurrentWeapon) && CurrentWeapon != WeaponBeforeGive)
+        {
+            CurrentWeapon->RefillAmmo();
+            ++RestoredCount;
+        }
+    }
+
 #if !UE_BUILD_SHIPPING
-    UE_LOG(LogTemp, Warning, TEXT("[LegacyKeeper] Restored %d weapons for %s"), MaxRestoreCount, *GetName());
+    UE_LOG(LogTemp, Warning, TEXT("[LegacyKeeper] Restored %d/%d weapons for %s"), RestoredCount, ValidClasses.Num(), *GetName());
 #endif
 
-    return true;
+    // ئەگەر بە هەر هۆکارێک هیچیان دروست نەبوون، false دەگەڕێنێتەوە تا DefaultWeapon بدرێت
+    return RestoredCount > 0;
 }
 
 void AHama::CreateDefaultWeapon()
 {
     if (!HasAuthority()) return;
-
-    if (TryRestoreLegacyKeeperWeapons())
+    if (TryRestoreLegacyKeeperWeapons()) return;
+    if (DefaultWeapon)
     {
-        return;
-    }
-
-    if (!DefaultWeapon) return;
-
-    FActorSpawnParameters SpawnParams;
-    SpawnParams.Owner = this;
-    SpawnParams.Instigator = this;
-    SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-
-    ABaseWeapon* SpawnedWeapon = GetWorld()->SpawnActor<ABaseWeapon>(DefaultWeapon, GetActorLocation(), GetActorRotation(), SpawnParams);
-
-    if (SpawnedWeapon)
-    {
-        if (!PrimaryWeapon)
-        {
-            PrimaryWeapon = SpawnedWeapon;
-            MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PrimaryWeapon, this);
-        }
-        else if (!SecondaryWeapon)
-        {
-            SecondaryWeapon = SpawnedWeapon;
-            MARK_PROPERTY_DIRTY_FROM_NAME(AHama, SecondaryWeapon, this);
-        }
-        else
-        {
-            if (CurrentWeapon == SecondaryWeapon)
-            {
-                SecondaryWeapon = nullptr;
-                MARK_PROPERTY_DIRTY_FROM_NAME(AHama, SecondaryWeapon, this);
-            }
-            else if (CurrentWeapon == ThirdWeapon)
-            {
-                ThirdWeapon = nullptr;
-                MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ThirdWeapon, this);
-            }
-
-            if (CurrentWeapon) CurrentWeapon->Destroy();
-            PrimaryWeapon = SpawnedWeapon;
-            MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PrimaryWeapon, this);
-        }
-
-        CurrentWeapon = SpawnedWeapon;
-        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
-
-        CurrentWeapon->EquipWeapon(this);
-        OnRep_CurrentWeapon();
-        UpdateAnimInstanceWeapon();
+        GiveWeapon(DefaultWeapon);
     }
 }
 
@@ -742,51 +928,206 @@ TArray<TSubclassOf<ABaseWeapon>> AHama::GetOwnedWeaponClasses() const
     return OwnedClasses;
 }
 
+bool AHama::ShouldHideCurrentWeapon() const
+{
+    const bool bIsThrowing = ThrowableComponent && ThrowableComponent->IsThrowingInProcess();
+    const bool bIsBrawler = IsBrawlerModeActive();
+    const bool bIsMelee = IsMeleeing();
+    return bIsThrowing || bIsBrawler || bIsMelee;
+}
+
+ABaseWeapon* AHama::GetBestAvailableWeapon() const
+{
+    if (IsValid(PrimaryWeapon))   return PrimaryWeapon;
+    if (IsValid(SecondaryWeapon)) return SecondaryWeapon;
+    if (IsValid(ThirdWeapon))     return ThirdWeapon;
+    return nullptr;
+}
+
+void AHama::ForceCancelSwapOnServer(bool bIncludeOwner, bool bAllowClearDMEndTimers)
+{
+    if (!HasAuthority()) return;
+
+    const bool bMustProtectDMEnd = !bAllowClearDMEndTimers && bIsEndingDeathMachine && bIsDeathMachineActive;
+
+    ServerPendingWeapon = nullptr;
+    ServerPendingSwapStartTime = 0.0;
+
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().ClearTimer(PendingSwapCompleteTimerHandle);
+
+        if (bMustProtectDMEnd)
+        {
+            // هەرگیز تایمەری کۆتایی DM ڕیست ناکەینەوە؛ ئەگەر هیچ تایمەرێک نەمابوو، ١ جار دای دەنێین
+            if (!World->GetTimerManager().IsTimerActive(SwapFailSafeHandle) &&
+                !World->GetTimerManager().IsTimerActive(DeathMachineTimerHandle))
+            {
+                World->GetTimerManager().SetTimer(DeathMachineTimerHandle, this, &AHama::RemoveDeathMachine, 0.1f, false);
+            }
+        }
+        else
+        {
+            bIsEndingDeathMachine = false;
+            World->GetTimerManager().ClearTimer(SwapFailSafeHandle);
+        }
+    }
+    else if (!bMustProtectDMEnd)
+    {
+        bIsEndingDeathMachine = false;
+    }
+
+    if (bIncludeOwner && IsLocallyControlled())
+    {
+        if (IsValid(PendingWeaponForSwap) && PendingWeaponForSwap != CurrentWeapon)
+        {
+            PendingWeaponForSwap->SetActorHiddenInGame(true);
+            if (PendingWeaponForSwap->LeftWeaponMesh)
+            {
+                PendingWeaponForSwap->LeftWeaponMesh->SetHiddenInGame(true);
+            }
+        }
+        PendingWeaponForSwap = nullptr;
+        bPendingPostSwapActions = false;
+        ExpectedPostSwapWeapon.Reset();
+    }
+
+    if (UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
+    {
+        if (SwapWeaponMontage && AnimInstance->Montage_IsPlaying(SwapWeaponMontage))
+        {
+            FOnMontageEnded EmptyDelegate;
+            AnimInstance->Montage_SetEndDelegate(EmptyDelegate, SwapWeaponMontage);
+            AnimInstance->Montage_Stop(0.1f, SwapWeaponMontage);
+        }
+    }
+
+    Multicast_StopSwapMontage(bIncludeOwner);
+}
+
+float AHama::GetMinSwapNotifyDuration() const
+{
+    if (!SwapWeaponMontage)
+    {
+        return 0.05f;
+    }
+
+    const float PlayRate = FMath::Max(GetSwapPlayRate(), 0.1f);
+    const float FullDuration = SwapWeaponMontage->GetPlayLength() / PlayRate;
+    const float NormalizedThreshold = FMath::Clamp(MinSwapNotifyNormalizedTime, 0.05f, 0.95f);
+
+    // 0.08 چرکە بوار بۆ جیتەری ئاسایی تۆڕ؛ بەلام هێشتا Instant Swap (0.001s) دەگرێت
+    return FMath::Max(0.05f, (FullDuration * NormalizedThreshold) - 0.08f);
+}
+
+void AHama::RejectSwapRequest(bool bCancelActiveServerSwap)
+{
+    if (!HasAuthority()) return;
+
+    // ئەگەر DM کاتەکەی تەواو بووە، ڕێگە بە هیچ ڕەتکردنەوەیەک مەدە بیکوژێنێتەوە تا SwapFailSafeHandle لایبدات
+    if (bIsEndingDeathMachine && bIsDeathMachineActive)
+    {
+        return;
+    }
+
+    UWorld* World = GetWorld();
+    const double Now = World ? World->GetTimeSeconds() : 0.0;
+
+    if (bCancelActiveServerSwap && IsValid(ServerPendingWeapon))
+    {
+        ServerPendingWeapon = nullptr;
+        ServerPendingSwapStartTime = 0.0;
+
+        if (World)
+        {
+            World->GetTimerManager().ClearTimer(PendingSwapCompleteTimerHandle);
+        }
+
+        // Throttling بۆ ڕێگری لە هێرشی Multicast DoS بۆ ٨ یاریزان
+        if (Now - LastMulticastStopTime >= 0.12)
+        {
+            LastMulticastStopTime = Now;
+            Multicast_StopSwapMontage(false);
+        }
+    }
+
+    // Throttling بۆ Reliable Client RPC
+    if (Now - LastServerRollbackSentTime >= 0.08)
+    {
+        LastServerRollbackSentTime = Now;
+        Client_RollbackSwap(CurrentWeapon);
+    }
+}
+
 void AHama::GiveWeapon(TSubclassOf<ABaseWeapon> WeaponClassToGive)
 {
-    if (!HasAuthority() || !WeaponClassToGive) return;
+    if (!HasAuthority() || !WeaponClassToGive || bIsDead || IsDowned()) return;
+
+    UWorld* World = GetWorld();
+    if (!World) return;
 
     FActorSpawnParameters SpawnParams;
     SpawnParams.Owner = this;
     SpawnParams.Instigator = this;
     SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
-    ABaseWeapon* OldWeapon = CurrentWeapon;
-
-    ABaseWeapon* SpawnedWeapon = GetWorld()->SpawnActor<ABaseWeapon>(WeaponClassToGive, GetActorLocation(), GetActorRotation(), SpawnParams);
+    ABaseWeapon* SpawnedWeapon = World->SpawnActor<ABaseWeapon>(WeaponClassToGive, GetActorLocation(), GetActorRotation(), SpawnParams);
     if (!SpawnedWeapon) return;
 
-    if (!PrimaryWeapon)
+    ForceCancelSwapOnServer(true, true);
+
+    ABaseWeapon* OldWeapon = CurrentWeapon;
+    const bool bWasDeathMachine = bIsDeathMachineActive || (IsValid(ActiveDeathMachine) && OldWeapon == ActiveDeathMachine);
+
+    // ئەگەر چەکی بەدەست DeathMachine بوو، پێش گۆڕینی سلۆتەکان دۆخی DeathMachine پاک دەکەینەوە
+    ABaseWeapon* SlotReferenceWeapon = OldWeapon;
+    if (bWasDeathMachine)
+    {
+        World->GetTimerManager().ClearTimer(DeathMachineTimerHandle);
+        SlotReferenceWeapon = IsValid(PreDeathMachineWeapon) ? PreDeathMachineWeapon : PrimaryWeapon;
+
+        ActiveDeathMachine = nullptr;
+        bIsDeathMachineActive = false;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
+
+        PreDeathMachineWeapon = nullptr;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PreDeathMachineWeapon, this);
+    }
+
+    ABaseWeapon* WeaponToDestroy = nullptr;
+
+    if (!IsValid(PrimaryWeapon))
     {
         PrimaryWeapon = SpawnedWeapon;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PrimaryWeapon, this);
     }
-    else if (!SecondaryWeapon)
+    else if (!IsValid(SecondaryWeapon))
     {
         SecondaryWeapon = SpawnedWeapon;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHama, SecondaryWeapon, this);
     }
-    else if (!ThirdWeapon && HasMuleKick())
+    else if (!IsValid(ThirdWeapon) && HasMuleKick())
     {
         ThirdWeapon = SpawnedWeapon;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ThirdWeapon, this);
     }
     else
     {
-        ABaseWeapon* WeaponToDestroy = CurrentWeapon;
-
-        if (CurrentWeapon == PrimaryWeapon)
+        if (SlotReferenceWeapon == PrimaryWeapon)
         {
+            WeaponToDestroy = PrimaryWeapon;
             PrimaryWeapon = SpawnedWeapon;
             MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PrimaryWeapon, this);
         }
-        else if (CurrentWeapon == SecondaryWeapon)
+        else if (SlotReferenceWeapon == SecondaryWeapon)
         {
+            WeaponToDestroy = SecondaryWeapon;
             SecondaryWeapon = SpawnedWeapon;
             MARK_PROPERTY_DIRTY_FROM_NAME(AHama, SecondaryWeapon, this);
         }
-        else if (CurrentWeapon == ThirdWeapon)
+        else if (SlotReferenceWeapon == ThirdWeapon)
         {
+            WeaponToDestroy = ThirdWeapon;
             ThirdWeapon = SpawnedWeapon;
             MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ThirdWeapon, this);
         }
@@ -796,25 +1137,105 @@ void AHama::GiveWeapon(TSubclassOf<ABaseWeapon> WeaponClassToGive)
             PrimaryWeapon = SpawnedWeapon;
             MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PrimaryWeapon, this);
         }
-
-        if (IsValid(WeaponToDestroy))
-        {
-            WeaponToDestroy->Destroy();
-        }
     }
 
-    if (IsValid(CurrentWeapon) && CurrentWeapon != SpawnedWeapon)
+    if (IsValid(OldWeapon) && OldWeapon != SpawnedWeapon)
     {
-        CurrentWeapon->SetActorHiddenInGame(true);
-        CurrentWeapon->SetActorEnableCollision(false);
+        OldWeapon->ForceStopFire();
+        if (OldWeapon->IsReloading()) OldWeapon->CancelReload();
+        OldWeapon->SetActorHiddenInGame(true);
+        OldWeapon->SetActorEnableCollision(false);
+        OldWeapon->SetWeaponNetActive(false);
     }
 
     CurrentWeapon = SpawnedWeapon;
     MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
 
+    CurrentWeapon->SetWeaponNetActive(true);
     CurrentWeapon->EquipWeapon(this);
-    AttachWeaponToMesh(CurrentWeapon);
+
     OnRep_CurrentWeapon(OldWeapon);
+
+    if (IsValid(WeaponToDestroy) && WeaponToDestroy != SpawnedWeapon)
+    {
+        WeaponToDestroy->ForceStopFire();
+        if (WeaponToDestroy->IsReloading()) WeaponToDestroy->CancelReload();
+        WeaponToDestroy->Destroy();
+    }
+
+    if (bWasDeathMachine && IsValid(OldWeapon) && OldWeapon != WeaponToDestroy && OldWeapon != SpawnedWeapon)
+    {
+        OldWeapon->Destroy();
+    }
+}
+
+void AHama::RemoveCurrentWeapon()
+{
+    if (!HasAuthority() || !IsValid(CurrentWeapon)) return;
+    if (CurrentWeapon == DownedWeaponInstance) return;
+
+    UWorld* World = GetWorld();
+    ForceCancelSwapOnServer(true, true);
+
+    ABaseWeapon* WeaponToDestroy = CurrentWeapon;
+    const bool bWasDeathMachine = bIsDeathMachineActive || (IsValid(ActiveDeathMachine) && WeaponToDestroy == ActiveDeathMachine);
+
+    ABaseWeapon* NextWeapon = nullptr;
+
+    if (bWasDeathMachine)
+    {
+        if (World)
+        {
+            World->GetTimerManager().ClearTimer(DeathMachineTimerHandle);
+        }
+
+        NextWeapon = IsValid(PreDeathMachineWeapon) ? PreDeathMachineWeapon.Get() : GetBestAvailableWeapon();
+
+        ActiveDeathMachine = nullptr;
+        bIsDeathMachineActive = false;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
+
+        PreDeathMachineWeapon = nullptr;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PreDeathMachineWeapon, this);
+    }
+    else
+    {
+        ABaseWeapon* NextWithAmmo = GetNextWeaponWithAmmo();
+
+        if (CurrentWeapon == PrimaryWeapon)
+        {
+            PrimaryWeapon = nullptr;
+            MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PrimaryWeapon, this);
+        }
+        else if (CurrentWeapon == SecondaryWeapon)
+        {
+            SecondaryWeapon = nullptr;
+            MARK_PROPERTY_DIRTY_FROM_NAME(AHama, SecondaryWeapon, this);
+        }
+        else if (CurrentWeapon == ThirdWeapon)
+        {
+            ThirdWeapon = nullptr;
+            MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ThirdWeapon, this);
+        }
+
+        NextWeapon = IsValid(NextWithAmmo) ? NextWithAmmo : GetBestAvailableWeapon();
+    }
+
+    CurrentWeapon = NextWeapon;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
+
+    if (IsValid(CurrentWeapon))
+    {
+        CurrentWeapon->SetWeaponNetActive(true);
+        CurrentWeapon->EquipWeapon(this);
+    }
+
+    OnRep_CurrentWeapon(WeaponToDestroy);
+
+    if (IsValid(WeaponToDestroy) && WeaponToDestroy != CurrentWeapon)
+    {
+        WeaponToDestroy->Destroy();
+    }
 }
 
 void AHama::UpdateAnimInstanceWeapon()
@@ -837,12 +1258,13 @@ void AHama::UpdateWeaponVisibility()
 {
     if (!IsValid(CurrentWeapon)) return;
 
-    const bool bIsThrowing = ThrowableComponent && ThrowableComponent->IsThrowingInProcess();
-    const bool bIsBrawler = IsBrawlerModeActive();
-    const bool bIsMelee = IsMeleeing();
-
-    const bool bShouldHide = bIsThrowing || bIsBrawler || bIsMelee;
+    const bool bShouldHide = ShouldHideCurrentWeapon();
     CurrentWeapon->SetActorHiddenInGame(bShouldHide);
+
+    if (CurrentWeapon->LeftWeaponMesh)
+    {
+        CurrentWeapon->LeftWeaponMesh->SetHiddenInGame(!CurrentWeapon->IsAkimbo() || bShouldHide);
+    }
 }
 
 void AHama::OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon)
@@ -856,30 +1278,90 @@ void AHama::OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon)
         {
             PreviousWeapon->CancelReload();
         }
-        if (bIsAimButtonHold)
+
+        if (IsLocallyControlled() && bIsAimButtonHold)
         {
+            // تێبینی: ئەگەر AimActionReleased() دۆخی bIsAimButtonHold بکاتە false،
+            // ئەوا تەقەکردنی دەستی چەپی Akimbo دوای Swap کار ناکات؛ باشترە StopAiming لە سڕینەوەی دوگمە جیابکەیتەوە
             AimActionReleased();
         }
+
         PreviousWeapon->SetActorHiddenInGame(true);
+        if (PreviousWeapon->LeftWeaponMesh)
+        {
+            PreviousWeapon->LeftWeaponMesh->SetHiddenInGame(true);
+        }
     }
 
     if (!IsValid(CurrentWeapon))
     {
-        UpdateAnimInstanceWeapon();
         if (IsLocallyControlled())
         {
+            if (IsValid(PendingWeaponForSwap))
+            {
+                PendingWeaponForSwap->SetActorHiddenInGame(true);
+                if (PendingWeaponForSwap->LeftWeaponMesh)
+                {
+                    PendingWeaponForSwap->LeftWeaponMesh->SetHiddenInGame(true);
+                }
+            }
+
+            if (UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
+            {
+                if (SwapWeaponMontage && AnimInstance->Montage_IsPlaying(SwapWeaponMontage))
+                {
+                    FOnMontageEnded EmptyDelegate;
+                    AnimInstance->Montage_SetEndDelegate(EmptyDelegate, SwapWeaponMontage);
+                    AnimInstance->Montage_Stop(0.1f, SwapWeaponMontage);
+                }
+            }
+
+            PendingWeaponForSwap = nullptr;
+            bPendingPostSwapActions = false;
+            ExpectedPostSwapWeapon.Reset();
             HandleAmmoChanged(0, 0);
         }
+
+        UpdateAnimInstanceWeapon();
         return;
     }
 
-    if (PendingWeaponForSwap == CurrentWeapon)
+    if (IsLocallyControlled() && PendingWeaponForSwap != nullptr)
     {
+        ABaseWeapon* OldPending = PendingWeaponForSwap;
+        const bool bWasForcedOverride = (OldPending != CurrentWeapon);
         PendingWeaponForSwap = nullptr;
-    }
 
-    UpdateWeaponVisibility();
-    AttachWeaponToMesh(CurrentWeapon);
+        if (bWasForcedOverride)
+        {
+            bPendingPostSwapActions = false;
+            ExpectedPostSwapWeapon.Reset();
+
+            if (IsValid(OldPending) && OldPending != CurrentWeapon)
+            {
+                OldPending->SetActorHiddenInGame(true);
+                if (OldPending->LeftWeaponMesh)
+                {
+                    OldPending->LeftWeaponMesh->SetHiddenInGame(true);
+                }
+            }
+
+            if (UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
+            {
+                if (SwapWeaponMontage && AnimInstance->Montage_IsPlaying(SwapWeaponMontage))
+                {
+                    FOnMontageEnded EmptyDelegate;
+                    AnimInstance->Montage_SetEndDelegate(EmptyDelegate, SwapWeaponMontage);
+                    AnimInstance->Montage_Stop(0.1f, SwapWeaponMontage);
+                }
+            }
+
+            if (!HasAuthority())
+            {
+                Server_CancelSwap();
+            }
+        }
+    }
 
     CurrentWeapon->OnWeaponDataInitialized.RemoveAll(this);
 
@@ -889,8 +1371,8 @@ void AHama::OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon)
 
         if (IsLocallyControlled())
         {
-            CurrentWeapon->InitializeWeaponData();
-            AttachWeaponToMesh(CurrentWeapon);
+            // دڵنیابە ABaseWeapon بۆ Simulated Proxiesـیش لە OnRep یان BeginPlay داتاکەی Initialize دەکات
+            //CurrentWeapon->InitializeWeaponData();
         }
     }
     else
@@ -898,17 +1380,33 @@ void AHama::OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon)
         UpdateAnimInstanceWeapon();
     }
 
+    AttachWeaponToMesh(CurrentWeapon);
+    UpdateWeaponVisibility();
+
     if (IsLocallyControlled())
     {
         CurrentWeapon->OnAmmoChanged.Unbind();
         CurrentWeapon->OnAmmoChanged.BindUObject(this, &AHama::HandleAmmoChanged);
         HandleAmmoChanged(CurrentWeapon->GetCurrentAmmo(), CurrentWeapon->GetReserveAmmo());
+
+        if (bPendingPostSwapActions)
+        {
+            // چاکسازی: ئەگەر چەکە چاوەڕوانکراوەکە سڕابێتەوە یان بگۆڕدرێت، تەقە/Reload لەسەر چەکێکی تر ناکەین
+            const bool bMatchesExpected = ExpectedPostSwapWeapon.IsValid() && ExpectedPostSwapWeapon.Get() == CurrentWeapon;
+            bPendingPostSwapActions = false;
+            ExpectedPostSwapWeapon.Reset();
+
+            if (bMatchesExpected)
+            {
+                ExecutePostSwapActions();
+            }
+        }
     }
 }
 
 void AHama::AttachWeaponToMesh(ABaseWeapon* WeaponToAttach)
 {
-    if (!WeaponToAttach || !GetMesh()) return;
+    if (!IsValid(WeaponToAttach) || !GetMesh()) return;
 
     const FAttachmentTransformRules AttachRules(EAttachmentRule::SnapToTarget, true);
     WeaponToAttach->AttachToComponent(GetMesh(), AttachRules, SocketName);
@@ -922,7 +1420,9 @@ void AHama::AttachWeaponToMesh(ABaseWeapon* WeaponToAttach)
                 AttachRules,
                 WeaponToAttach->GetLeftHandSocketName()
             );
-            WeaponToAttach->LeftWeaponMesh->SetHiddenInGame(false);
+
+            const bool bHideLeft = (WeaponToAttach == CurrentWeapon) ? ShouldHideCurrentWeapon() : WeaponToAttach->IsHidden();
+            WeaponToAttach->LeftWeaponMesh->SetHiddenInGame(bHideLeft);
         }
         else
         {
@@ -989,50 +1489,6 @@ ABaseWeapon* AHama::GetNextWeaponWithAmmo() const
     return nullptr;
 }
 
-void AHama::RemoveCurrentWeapon()
-{
-    if (!HasAuthority() || !IsValid(CurrentWeapon)) return;
-
-    ABaseWeapon* WeaponToDestroy = CurrentWeapon;
-
-    if (CurrentWeapon == PrimaryWeapon)
-    {
-        PrimaryWeapon = nullptr;
-        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PrimaryWeapon, this);
-    }
-    else if (CurrentWeapon == SecondaryWeapon)
-    {
-        SecondaryWeapon = nullptr;
-        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, SecondaryWeapon, this);
-    }
-    else if (CurrentWeapon == ThirdWeapon)
-    {
-        ThirdWeapon = nullptr;
-        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ThirdWeapon, this);
-    }
-
-    CurrentWeapon = GetNextWeaponWithAmmo();
-    if (!CurrentWeapon)
-    {
-        if (PrimaryWeapon) CurrentWeapon = PrimaryWeapon;
-        else if (SecondaryWeapon) CurrentWeapon = SecondaryWeapon;
-        else if (ThirdWeapon) CurrentWeapon = ThirdWeapon;
-    }
-
-    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
-
-    if (CurrentWeapon)
-    {
-        CurrentWeapon->SetActorHiddenInGame(false);
-        CurrentWeapon->EquipWeapon(this);
-        AttachWeaponToMesh(CurrentWeapon);
-    }
-
-    OnRep_CurrentWeapon(WeaponToDestroy);
-
-    WeaponToDestroy->Destroy();
-}
-
 void AHama::AutoSwapToAvailableWeapon()
 {
     if (!IsLocallyControlled()) return;
@@ -1046,7 +1502,12 @@ void AHama::AutoSwapToAvailableWeapon()
 
 bool AHama::IsSwappingWeapon() const
 {
-    if (PendingWeaponForSwap != nullptr)
+    if (HasAuthority() && !IsLocallyControlled() && IsValid(ServerPendingWeapon))
+    {
+        return true;
+    }
+
+    if (IsValid(PendingWeaponForSwap))
     {
         return true;
     }
@@ -1064,15 +1525,7 @@ bool AHama::IsSwappingWeapon() const
 
 float AHama::GetSwapPlayRate() const
 {
-    float PlayRate = 1.0f;
-    if (ALastStandLegacyGameState* GS = GetWorld()->GetGameState<ALastStandLegacyGameState>())
-    {
-        if (HasFastHands())
-        {
-            PlayRate = 2.0f;
-        }
-    }
-    return PlayRate;
+    return HasFastHands() ? 2.0f : 1.0f;
 }
 
 void AHama::Input_SwapWeapon()
@@ -1083,23 +1536,22 @@ void AHama::Input_SwapWeapon()
 void AHama::SwapWeapon(ABaseWeapon* TargetWeapon)
 {
     if (IsBrawlerModeActive()) return;
-    if (!SwapWeaponMontage || !CurrentWeapon || bIsDead) return;
+    if (!SwapWeaponMontage || !IsValid(CurrentWeapon) || bIsDead) return;
     if (ThrowableComponent && ThrowableComponent->IsThrowingInProcess()) return;
     if (IsDrinkingPerk() || IsDowned()) return;
 
+    UWorld* World = GetWorld();
     UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
-    if (!AnimInstance) return;
+    if (!World || !AnimInstance) return;
 
     ABaseWeapon* NextWeapon = TargetWeapon;
-
-    // بۆ YY: ئەگەر لە ناوەڕاستی Swap دابین، لەسەر بنەمای چەکە چاوەڕوانکراوەکە چەکی دواتر دەدۆزینەوە
     ABaseWeapon* ReferenceWeapon = IsValid(PendingWeaponForSwap) ? PendingWeaponForSwap : CurrentWeapon;
 
     if (!NextWeapon)
     {
         if (bIsDeathMachineActive)
         {
-            NextWeapon = IsValid(PreDeathMachineWeapon) ? PreDeathMachineWeapon : PrimaryWeapon;
+            NextWeapon = IsValid(PreDeathMachineWeapon) ? PreDeathMachineWeapon.Get() : GetBestAvailableWeapon();
         }
         else if (ReferenceWeapon == PrimaryWeapon)
         {
@@ -1117,40 +1569,49 @@ void AHama::SwapWeapon(ABaseWeapon* TargetWeapon)
 
     if (!IsValid(NextWeapon)) return;
 
-   
-    bool bIsYYCancel = (PendingWeaponForSwap != nullptr && NextWeapon == CurrentWeapon);
+    const bool bIsYYCancel = (PendingWeaponForSwap != nullptr && NextWeapon == CurrentWeapon);
 
-    if (!bIsYYCancel)
+    if (!bIsYYCancel && (World->GetTimeSeconds() - PendingSwapStartTime < 0.04))
     {
-        if (GetWorld()->GetTimeSeconds() - PendingSwapStartTime < 0.04f) return;
+        return;
     }
 
-    PendingSwapStartTime = GetWorld()->GetTimeSeconds();
-
-    if (PendingWeaponForSwap != nullptr && NextWeapon == CurrentWeapon)
+    if (bIsYYCancel)
     {
+        PendingSwapStartTime = World->GetTimeSeconds();
+
         FOnMontageEnded EmptyDelegate;
         AnimInstance->Montage_SetEndDelegate(EmptyDelegate, SwapWeaponMontage);
 
         if (IsValid(PendingWeaponForSwap) && PendingWeaponForSwap != CurrentWeapon)
         {
             PendingWeaponForSwap->SetActorHiddenInGame(true);
+            if (PendingWeaponForSwap->LeftWeaponMesh)
+            {
+                PendingWeaponForSwap->LeftWeaponMesh->SetHiddenInGame(true);
+            }
         }
 
         PendingWeaponForSwap = nullptr;
+        bPendingPostSwapActions = false;
+        ExpectedPostSwapWeapon.Reset();
 
-        CurrentWeapon->SetActorHiddenInGame(false);
         AttachWeaponToMesh(CurrentWeapon);
+        UpdateWeaponVisibility();
 
         AnimInstance->Montage_Stop(0.15f, SwapWeaponMontage);
 
-        Server_SwapWeapon(CurrentWeapon);
+        // RPCی جیای هەڵوەشاندنەوە بەکاردێت بۆ نەهێشتنی Race Condition
+        Server_CancelSwap();
         return;
     }
 
     if (NextWeapon == ReferenceWeapon) return;
 
-    float TargetPlayRate = GetSwapPlayRate();
+    bPendingPostSwapActions = false;
+    ExpectedPostSwapWeapon.Reset();
+
+    const float TargetPlayRate = GetSwapPlayRate();
 
     FOnMontageEnded EmptyDelegate;
     AnimInstance->Montage_SetEndDelegate(EmptyDelegate, SwapWeaponMontage);
@@ -1160,6 +1621,8 @@ void AHama::SwapWeapon(ABaseWeapon* TargetWeapon)
         return;
     }
 
+    PendingSwapStartTime = World->GetTimeSeconds();
+
     CurrentWeapon->ForceStopFire();
     if (CurrentWeapon->IsReloading()) CurrentWeapon->CancelReload();
     if (IsSprinting()) StopSprint();
@@ -1167,6 +1630,10 @@ void AHama::SwapWeapon(ABaseWeapon* TargetWeapon)
     if (IsValid(PendingWeaponForSwap) && PendingWeaponForSwap != CurrentWeapon)
     {
         PendingWeaponForSwap->SetActorHiddenInGame(true);
+        if (PendingWeaponForSwap->LeftWeaponMesh)
+        {
+            PendingWeaponForSwap->LeftWeaponMesh->SetHiddenInGame(true);
+        }
     }
 
     PendingWeaponForSwap = NextWeapon;
@@ -1180,34 +1647,45 @@ void AHama::SwapWeapon(ABaseWeapon* TargetWeapon)
 
 void AHama::Server_SwapWeapon_Implementation(ABaseWeapon* NewWeapon)
 {
-    if (IsBrawlerModeActive()) return;
-    if (!SwapWeaponMontage || !CurrentWeapon || bIsDead) return;
-    if (IsDrinkingPerk() || IsDowned()) return;
-    if (ThrowableComponent && ThrowableComponent->IsThrowingInProcess()) return;
-    if (!IsValid(NewWeapon)) return;
-
-    if (PendingWeaponForSwap != nullptr && NewWeapon == CurrentWeapon)
+    if (NewWeapon == ServerPendingWeapon && IsValid(ServerPendingWeapon))
     {
-        PendingWeaponForSwap = nullptr;
-
-        if (UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
-        {
-            AnimInstance->Montage_Stop(0.15f, SwapWeaponMontage);
-        }
-
-        Multicast_StopSwapMontage();
         return;
     }
 
-    if (NewWeapon == CurrentWeapon || NewWeapon == PendingWeaponForSwap)
+    if (IsBrawlerModeActive() || !SwapWeaponMontage || !IsValid(CurrentWeapon) || bIsDead ||
+        IsDrinkingPerk() || IsDowned() || (ThrowableComponent && ThrowableComponent->IsThrowingInProcess()) ||
+        !IsValid(NewWeapon))
     {
+        RejectSwapRequest(true);
+        return;
+    }
+
+    UWorld* World = GetWorld();
+    if (!World) return;
+
+    const double Now = World->GetTimeSeconds();
+    if (Now - LastServerSwapRequestTime < 0.03)
+    {
+        // کێشەی Jitter و Spam: چەکی نا-سەرپەسەندکراو ڕەت دەکەینەوە بەبێ Multicast DoS
+        RejectSwapRequest(true);
+        return;
+    }
+    LastServerSwapRequestTime = Now;
+
+    if (NewWeapon == CurrentWeapon)
+    {
+        RejectSwapRequest(true);
         return;
     }
 
     if (bIsDeathMachineActive)
     {
-        if (NewWeapon != PreDeathMachineWeapon && NewWeapon != PrimaryWeapon && NewWeapon != SecondaryWeapon && NewWeapon != ThirdWeapon)
+        // ڕێگەدان بە یاریزان بۆ وازهێنان لە Death Machine بە دەستی خۆی (بەڵام تەنها بۆ چەکێکی ڕاستەقینەی خۆی!)
+        const bool bIsOwnedSlot = (NewWeapon == PrimaryWeapon || NewWeapon == SecondaryWeapon || NewWeapon == ThirdWeapon);
+        const bool bIsPreDM = IsValid(PreDeathMachineWeapon) && NewWeapon == PreDeathMachineWeapon;
+        if (!bIsOwnedSlot && !bIsPreDM)
         {
+            RejectSwapRequest(true);
             return;
         }
     }
@@ -1215,51 +1693,135 @@ void AHama::Server_SwapWeapon_Implementation(ABaseWeapon* NewWeapon)
     {
         if (NewWeapon != PrimaryWeapon && NewWeapon != SecondaryWeapon && NewWeapon != ThirdWeapon)
         {
+            RejectSwapRequest(true);
             return;
         }
     }
 
-    PendingWeaponForSwap = NewWeapon;
-    PendingSwapStartTime = GetWorld()->GetTimeSeconds();
+    World->GetTimerManager().ClearTimer(PendingSwapCompleteTimerHandle);
+
+    ServerPendingWeapon = NewWeapon;
+    ServerPendingSwapStartTime = Now;
+    // تەنها دوای پەسەندکردنی Swapی نوێ، Rate Limitی Cancel دەکرێتەوە تا YY-Cancelی خێرا بلۆک نەبێت
+    LastServerCancelSwapTime = 0.0;
+
+    if (IsSprinting()) StopSprint();
 
     Multicast_PlaySwapMontage(GetSwapPlayRate());
 }
 
-void AHama::HandleWeaponSwapNotify()
+void AHama::Server_CancelSwap_Implementation()
 {
-    if (IsLocallyControlled())
+    // ئەگەر کاتی DM تەواو بووە، هەرگیز مەهێڵە کلاینت یان هاکەر Swapی کۆتایی هەڵبوەشێنێتەوە
+    if (bIsEndingDeathMachine && bIsDeathMachineActive)
     {
-        if (IsValid(PendingWeaponForSwap))
-        {
-            if (IsValid(CurrentWeapon))
-            {
-                CurrentWeapon->SetActorHiddenInGame(true);
-            }
-
-            const bool bIsThrowing = ThrowableComponent && ThrowableComponent->IsThrowingInProcess();
-            PendingWeaponForSwap->SetActorHiddenInGame(bIsThrowing);
-            AttachWeaponToMesh(PendingWeaponForSwap);
-        }
-
-        Server_CompleteWeaponSwap();
+        return;
     }
+
+    UWorld* World = GetWorld();
+    if (!World) return;
+
+    const double Now = World->GetTimeSeconds();
+    if (Now - LastServerCancelSwapTime < 0.03)
+    {
+        return;
+    }
+    LastServerCancelSwapTime = Now;
+
+    if (!IsValid(ServerPendingWeapon))
+    {
+        return;
+    }
+
+    ForceCancelSwapOnServer(false, false);
 }
 
 void AHama::Server_CompleteWeaponSwap_Implementation()
 {
-    if (!IsValid(PendingWeaponForSwap)) return;
+    if (!IsValid(ServerPendingWeapon))
+    {
+        // ئەگەر بە هەر هۆکارێک Swap لەسەر سێرڤەر نەمابوو، کلاینت بگەڕێنەوە سەر چەکی ڕاستەقینە
+        RejectSwapRequest(false);
+        return;
+    }
+
+    UWorld* World = GetWorld();
+    if (!World) return;
+
+    const bool bInvalidState = bIsDead
+        || IsDowned()
+        || IsBrawlerModeActive()
+        || IsDrinkingPerk()
+        || (ThrowableComponent && ThrowableComponent->IsThrowingInProcess());
+
+    if (bInvalidState)
+    {
+        ForceCancelSwapOnServer(false, false);
+        Client_RollbackSwap(CurrentWeapon);
+        return;
+    }
+
+    const double Elapsed = World->GetTimeSeconds() - ServerPendingSwapStartTime;
+    const double MinRequired = GetMinSwapNotifyDuration();
+
+    if (Elapsed < MinRequired)
+    {
+        if (!World->GetTimerManager().IsTimerActive(PendingSwapCompleteTimerHandle))
+        {
+            const float Remaining = static_cast<float>(MinRequired - Elapsed);
+            World->GetTimerManager().SetTimer(
+                PendingSwapCompleteTimerHandle,
+                this,
+                &AHama::CompleteWeaponSwap,
+                Remaining,
+                false
+            );
+        }
+        return;
+    }
 
     CompleteWeaponSwap();
 }
 
+void AHama::HandleWeaponSwapNotify()
+{
+    if (!IsLocallyControlled() || !IsValid(PendingWeaponForSwap)) return;
+
+    if (IsValid(CurrentWeapon) && CurrentWeapon != PendingWeaponForSwap)
+    {
+        CurrentWeapon->SetActorHiddenInGame(true);
+        if (CurrentWeapon->LeftWeaponMesh)
+        {
+            CurrentWeapon->LeftWeaponMesh->SetHiddenInGame(true);
+        }
+    }
+
+    const bool bShouldHide = ShouldHideCurrentWeapon();
+    PendingWeaponForSwap->SetActorHiddenInGame(bShouldHide);
+    AttachWeaponToMesh(PendingWeaponForSwap);
+
+    Server_CompleteWeaponSwap();
+}
+
 void AHama::CompleteWeaponSwap()
 {
-    if (!HasAuthority() || !PendingWeaponForSwap) return;
+    if (!HasAuthority() || !IsValid(ServerPendingWeapon)) return;
+    if (bIsDead || IsDowned()) return;
+
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().ClearTimer(PendingSwapCompleteTimerHandle);
+        World->GetTimerManager().ClearTimer(SwapFailSafeHandle);
+    }
+
+    ABaseWeapon* NewWeapon = ServerPendingWeapon;
+    ServerPendingWeapon = nullptr;
+    ServerPendingSwapStartTime = 0.0;
 
     ABaseWeapon* OldWeapon = CurrentWeapon;
-    const bool bWasDeathMachine = (OldWeapon && OldWeapon == ActiveDeathMachine);
+    const bool bWasDeathMachine = bIsDeathMachineActive || (IsValid(OldWeapon) && OldWeapon == ActiveDeathMachine);
 
-    if (IsValid(OldWeapon))
+    if (IsValid(OldWeapon) && OldWeapon != NewWeapon)
     {
         OldWeapon->ForceStopFire();
         if (OldWeapon->IsReloading()) OldWeapon->CancelReload();
@@ -1267,69 +1829,211 @@ void AHama::CompleteWeaponSwap()
 
     if (bWasDeathMachine)
     {
-        bIsDeathMachineActive = false;
-        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
+        if (UWorld* World = GetWorld())
+        {
+            World->GetTimerManager().ClearTimer(DeathMachineTimerHandle);
+        }
 
-        GetWorldTimerManager().ClearTimer(DeathMachineTimerHandle);
-        GetWorldTimerManager().ClearTimer(SwapFailSafeHandle);
+        bIsDeathMachineActive = false;
+        bIsEndingDeathMachine = false;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
 
         ActiveDeathMachine = nullptr;
 
         PreDeathMachineWeapon = nullptr;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PreDeathMachineWeapon, this);
     }
-    else if (IsValid(OldWeapon))
+    else if (IsValid(OldWeapon) && OldWeapon != NewWeapon)
     {
         OldWeapon->SetActorHiddenInGame(true);
         OldWeapon->SetActorEnableCollision(false);
+        OldWeapon->SetWeaponNetActive(false);
     }
 
-    // ١. سەرەتا CurrentWeapon دەگۆڕین بۆ چەکە نوێیەکە
-    CurrentWeapon = PendingWeaponForSwap;
+    CurrentWeapon = NewWeapon;
     MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
 
-    CurrentWeapon->SetActorHiddenInGame(false);
+    CurrentWeapon->SetWeaponNetActive(true);
     CurrentWeapon->EquipWeapon(this);
 
-    ABaseWeapon* NewlyEquippedWeapon = PendingWeaponForSwap;
-    PendingWeaponForSwap = nullptr;
-
-    // ٢. ئێستا کە CurrentWeapon بووە بە چەکە نوێیەکە، بە دەست OnRep بانگ دەکەین بۆ Host!
+    // پیشاندان و بەستنەوە و پاککردنەوە هەمووی لێرە بەپێی دۆخ دەکرێت
     OnRep_CurrentWeapon(OldWeapon);
 
-    // ٣. ئەگەر چەکە کۆنەکە DeathMachine بوو، دوای Unbind بوونی لە ناو OnRep دەیسڕینەوە
-    if (bWasDeathMachine && IsValid(OldWeapon))
+    if (bWasDeathMachine && IsValid(OldWeapon) && OldWeapon != CurrentWeapon)
     {
         OldWeapon->Destroy();
     }
+}
+
+void AHama::ExecutePostSwapActions()
+{
+    if (!IsLocallyControlled() || !IsValid(CurrentWeapon)) return;
 
     CheckAndAutoReloadWeapon();
+
+    if ((bIsFireButtonHold || bIsAimButtonHold) &&
+        !CurrentWeapon->IsReloading() && !IsDrinkingPerk() && !IsDowned() && !bIsDead && !IsMeleeing())
+    {
+        if (IsBrawlerModeActive())
+        {
+            if (bIsFireButtonHold) MeleeActionPressed();
+        }
+        else if (CurrentWeapon->IsAutomatic() && CurrentWeapon->HasAmmo())
+        {
+            if (bIsFireButtonHold) CurrentWeapon->StartFire();
+            if (CurrentWeapon->IsAkimbo() && bIsAimButtonHold) CurrentWeapon->StartLeftFire();
+        }
+    }
 }
 
 void AHama::OnSwapWeaponMontageEnded(UAnimMontage* Montage, bool bInterrupted)
 {
+    if (Montage != SwapWeaponMontage) return;
+
     UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
-    if (AnimInstance && AnimInstance->Montage_IsPlaying(SwapWeaponMontage))
+    if (AnimInstance && SwapWeaponMontage && AnimInstance->Montage_IsPlaying(SwapWeaponMontage))
     {
         return;
     }
 
-    PendingWeaponForSwap = nullptr;
+    if (!IsLocallyControlled()) return;
 
-    CheckAndAutoReloadWeapon();
-
-    if ((bIsFireButtonHold || bIsAimButtonHold) && IsLocallyControlled() && IsValid(CurrentWeapon))
+    if (bInterrupted)
     {
-        if (!CurrentWeapon->IsReloading() && !IsDrinkingPerk() && !IsDowned() && !bIsDead && !IsMeleeing())
+        bPendingPostSwapActions = false;
+        ExpectedPostSwapWeapon.Reset();
+
+        if (IsValid(PendingWeaponForSwap))
         {
-            if (IsBrawlerModeActive())
+            if (PendingWeaponForSwap != CurrentWeapon)
             {
-                if (bIsFireButtonHold) MeleeActionPressed();
+                PendingWeaponForSwap->SetActorHiddenInGame(true);
+                if (PendingWeaponForSwap->LeftWeaponMesh)
+                {
+                    PendingWeaponForSwap->LeftWeaponMesh->SetHiddenInGame(true);
+                }
             }
-            else if (CurrentWeapon->IsAutomatic() && CurrentWeapon->HasAmmo())
+            PendingWeaponForSwap = nullptr;
+
+            if (IsValid(CurrentWeapon))
             {
-                if (bIsFireButtonHold) CurrentWeapon->StartFire();
-                if (CurrentWeapon->IsAkimbo() && bIsAimButtonHold) CurrentWeapon->StartLeftFire();
+                AttachWeaponToMesh(CurrentWeapon);
+                UpdateWeaponVisibility();
+            }
+
+            Server_CancelSwap();
+        }
+        return;
+    }
+
+    // چارەسەری دروستی Pingی بەرز: ئەگەر OnRep هێشتا نەگەیشتووە، کارەکان دوادەخەین بۆ OnRep_CurrentWeapon
+    if (IsValid(PendingWeaponForSwap) && CurrentWeapon != PendingWeaponForSwap)
+    {
+        bPendingPostSwapActions = true;
+        ExpectedPostSwapWeapon = PendingWeaponForSwap;
+        return;
+    }
+
+    PendingWeaponForSwap = nullptr;
+    bPendingPostSwapActions = false;
+    ExpectedPostSwapWeapon.Reset();
+    ExecutePostSwapActions();
+}
+
+void AHama::Multicast_PlaySwapMontage_Implementation(float PlayRate)
+{
+    if (IsLocallyControlled() || bIsDead || IsDowned()) return;
+    if (SwapWeaponMontage) PlayAnimMontage(SwapWeaponMontage, PlayRate);
+}
+
+void AHama::Multicast_StopSwapMontage_Implementation(bool bIncludeOwner)
+{
+    if (!bIncludeOwner && IsLocallyControlled()) return;
+
+    if (bIncludeOwner && IsLocallyControlled())
+    {
+        bPendingPostSwapActions = false;
+        ExpectedPostSwapWeapon.Reset();
+
+        if (IsValid(PendingWeaponForSwap))
+        {
+            if (PendingWeaponForSwap != CurrentWeapon)
+            {
+                PendingWeaponForSwap->SetActorHiddenInGame(true);
+                if (PendingWeaponForSwap->LeftWeaponMesh)
+                {
+                    PendingWeaponForSwap->LeftWeaponMesh->SetHiddenInGame(true);
+                }
+            }
+            PendingWeaponForSwap = nullptr;
+
+            if (IsValid(CurrentWeapon))
+            {
+                AttachWeaponToMesh(CurrentWeapon);
+                UpdateWeaponVisibility();
+            }
+        }
+    }
+
+    if (UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
+    {
+        if (SwapWeaponMontage && AnimInstance->Montage_IsPlaying(SwapWeaponMontage))
+        {
+            FOnMontageEnded EmptyDelegate;
+            AnimInstance->Montage_SetEndDelegate(EmptyDelegate, SwapWeaponMontage);
+            AnimInstance->Montage_Stop(0.1f, SwapWeaponMontage);
+        }
+    }
+}
+
+void AHama::Client_RollbackSwap_Implementation(ABaseWeapon* AuthoritativeWeapon)
+{
+    if (IsValid(PendingWeaponForSwap) && PendingWeaponForSwap != AuthoritativeWeapon)
+    {
+        PendingWeaponForSwap->SetActorHiddenInGame(true);
+        if (PendingWeaponForSwap->LeftWeaponMesh)
+        {
+            PendingWeaponForSwap->LeftWeaponMesh->SetHiddenInGame(true);
+        }
+    }
+
+    PendingWeaponForSwap = nullptr;
+    bPendingPostSwapActions = false;
+    ExpectedPostSwapWeapon.Reset();
+
+    if (UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
+    {
+        if (SwapWeaponMontage && AnimInstance->Montage_IsPlaying(SwapWeaponMontage))
+        {
+            FOnMontageEnded EmptyDelegate;
+            AnimInstance->Montage_SetEndDelegate(EmptyDelegate, SwapWeaponMontage);
+            AnimInstance->Montage_Stop(0.15f, SwapWeaponMontage);
+        }
+    }
+
+    if (IsValid(CurrentWeapon) && CurrentWeapon != AuthoritativeWeapon)
+    {
+        CurrentWeapon->SetActorHiddenInGame(true);
+        if (CurrentWeapon->LeftWeaponMesh)
+        {
+            CurrentWeapon->LeftWeaponMesh->SetHiddenInGame(true);
+        }
+    }
+
+    if (IsValid(AuthoritativeWeapon))
+    {
+        AttachWeaponToMesh(AuthoritativeWeapon);
+        if (AuthoritativeWeapon == CurrentWeapon)
+        {
+            UpdateWeaponVisibility();
+        }
+        else
+        {
+            const bool bShouldHide = ShouldHideCurrentWeapon();
+            AuthoritativeWeapon->SetActorHiddenInGame(bShouldHide);
+            if (AuthoritativeWeapon->LeftWeaponMesh)
+            {
+                AuthoritativeWeapon->LeftWeaponMesh->SetHiddenInGame(!AuthoritativeWeapon->IsAkimbo() || bShouldHide);
             }
         }
     }
@@ -1348,40 +2052,19 @@ void AHama::CheckAndAutoReloadWeapon()
 void AHama::GiveDeathMachine(TSubclassOf<ABaseWeapon> WeaponClass, float Duration)
 {
     if (!HasAuthority() || !WeaponClass || bIsDead) return;
-    if (HamaComponent && HamaComponent->IsDowned()) return;
+    if (IsDowned() || (HamaComponent && HamaComponent->IsDowned())) return;
 
-    PendingWeaponForSwap = nullptr;
-    GetWorldTimerManager().ClearTimer(SwapFailSafeHandle);
+    UWorld* World = GetWorld();
+    if (!World) return;
 
-    if (UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
-    {
-        if (SwapWeaponMontage && AnimInstance->Montage_IsPlaying(SwapWeaponMontage))
-        {
-            FAnimMontageInstance* MontageInstance = AnimInstance->GetActiveInstanceForMontage(SwapWeaponMontage);
-            if (MontageInstance) MontageInstance->OnMontageEnded.Unbind();
-            AnimInstance->Montage_Stop(0.1f, SwapWeaponMontage);
-        }
-    }
+    const float SafeDuration = FMath::Max(Duration, 0.1f);
 
-    Multicast_StopSwapMontage();
+    ForceCancelSwapOnServer(true, true);
 
     if (bIsDeathMachineActive && IsValid(ActiveDeathMachine))
     {
-        GetWorldTimerManager().SetTimer(DeathMachineTimerHandle, this, &AHama::RemoveDeathMachine, Duration, false);
+        World->GetTimerManager().SetTimer(DeathMachineTimerHandle, this, &AHama::RemoveDeathMachine, SafeDuration, false);
         return;
-    }
-
-    ABaseWeapon* OldWeapon = CurrentWeapon;
-
-    if (IsValid(OldWeapon) && OldWeapon != ActiveDeathMachine)
-    {
-        OldWeapon->ForceStopFire();
-        if (OldWeapon->IsReloading()) OldWeapon->CancelReload();
-        OldWeapon->SetActorHiddenInGame(true);
-        OldWeapon->SetActorEnableCollision(false);
-
-        PreDeathMachineWeapon = OldWeapon;
-        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PreDeathMachineWeapon, this);
     }
 
     FActorSpawnParameters SpawnParams;
@@ -1389,64 +2072,68 @@ void AHama::GiveDeathMachine(TSubclassOf<ABaseWeapon> WeaponClass, float Duratio
     SpawnParams.Instigator = this;
     SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
-    ActiveDeathMachine = GetWorld()->SpawnActor<ABaseWeapon>(WeaponClass, GetActorLocation(), GetActorRotation(), SpawnParams);
+    ABaseWeapon* NewDeathMachine = World->SpawnActor<ABaseWeapon>(WeaponClass, GetActorLocation(), GetActorRotation(), SpawnParams);
+    if (!NewDeathMachine) return;
 
-    if (ActiveDeathMachine)
+    ABaseWeapon* OldWeapon = CurrentWeapon;
+
+    if (IsValid(OldWeapon) && OldWeapon != NewDeathMachine)
     {
-        bIsDeathMachineActive = true;
-        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
+        OldWeapon->ForceStopFire();
+        if (OldWeapon->IsReloading()) OldWeapon->CancelReload();
+        OldWeapon->SetActorHiddenInGame(true);
+        OldWeapon->SetActorEnableCollision(false);
+        OldWeapon->SetWeaponNetActive(false);
 
-        CurrentWeapon = ActiveDeathMachine;
-        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
-
-        CurrentWeapon->EquipWeapon(this);
-
-        OnRep_CurrentWeapon(OldWeapon);
+        PreDeathMachineWeapon = OldWeapon;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PreDeathMachineWeapon, this);
     }
 
-    GetWorldTimerManager().SetTimer(DeathMachineTimerHandle, this, &AHama::RemoveDeathMachine, Duration, false);
+    ActiveDeathMachine = NewDeathMachine;
+
+    bIsDeathMachineActive = true;
+    bIsEndingDeathMachine = false;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
+
+    CurrentWeapon = ActiveDeathMachine;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
+
+    CurrentWeapon->SetWeaponNetActive(true);
+    CurrentWeapon->EquipWeapon(this);
+
+    OnRep_CurrentWeapon(OldWeapon);
+
+    World->GetTimerManager().SetTimer(DeathMachineTimerHandle, this, &AHama::RemoveDeathMachine, SafeDuration, false);
 }
 
 void AHama::RemoveDeathMachine()
 {
     if (!HasAuthority()) return;
 
-    if (HamaComponent && (HamaComponent->IsDowned() || bIsDead))
-    {
-        if (IsValid(ActiveDeathMachine))
-        {
-            ActiveDeathMachine->ForceStopFire();
-            ActiveDeathMachine->Destroy();
-            ActiveDeathMachine = nullptr;
-        }
-        bIsDeathMachineActive = false;
-        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
-        return;
-    }
+    UWorld* World = GetWorld();
+    if (!World) return;
 
-    ABaseWeapon* WeaponToEquip = IsValid(PreDeathMachineWeapon) ? PreDeathMachineWeapon : PrimaryWeapon;
-
-    if (ThrowableComponent && ThrowableComponent->IsThrowingInProcess())
+    const bool bPlayerIncapacitated = bIsDead || IsDowned() || (HamaComponent && HamaComponent->IsDowned());
+    if (bPlayerIncapacitated)
     {
         ABaseWeapon* OldDeathMachine = ActiveDeathMachine;
         ActiveDeathMachine = nullptr;
 
         bIsDeathMachineActive = false;
+        bIsEndingDeathMachine = false;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
 
         PreDeathMachineWeapon = nullptr;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PreDeathMachineWeapon, this);
 
-        if (IsValid(WeaponToEquip))
-        {
-            CurrentWeapon = WeaponToEquip;
-            CurrentWeapon->EquipWeapon(this);
-            MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
+        World->GetTimerManager().ClearTimer(SwapFailSafeHandle);
+        World->GetTimerManager().ClearTimer(PendingSwapCompleteTimerHandle);
 
-            if (GetNetMode() != NM_DedicatedServer)
-            {
-                OnRep_CurrentWeapon(OldDeathMachine);
-            }
+        if (CurrentWeapon == OldDeathMachine)
+        {
+            CurrentWeapon = nullptr;
+            MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
+            OnRep_CurrentWeapon(OldDeathMachine);
         }
 
         if (IsValid(OldDeathMachine))
@@ -1457,19 +2144,71 @@ void AHama::RemoveDeathMachine()
         return;
     }
 
-    if (!IsValid(WeaponToEquip)) return;
+    ABaseWeapon* WeaponToEquip = IsValid(PreDeathMachineWeapon) ? PreDeathMachineWeapon.Get() : GetBestAvailableWeapon();
 
+    // چارەسەری ئیکسپلۆیتی مانەوەی هەمیشەیی DeathMachine ئەگەر هیچ چەکێکی تر نەمابێت یان لە کاتی فڕێدانی نارنجۆکدا بێت
+    if (!IsValid(WeaponToEquip) || (ThrowableComponent && ThrowableComponent->IsThrowingInProcess()))
+    {
+        ABaseWeapon* OldDeathMachine = ActiveDeathMachine;
+        ActiveDeathMachine = nullptr;
+
+        bIsDeathMachineActive = false;
+        bIsEndingDeathMachine = false;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
+
+        PreDeathMachineWeapon = nullptr;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PreDeathMachineWeapon, this);
+
+        CurrentWeapon = WeaponToEquip; // ئەگەر هیچ نەمابوو دەبێتە nullptr
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
+
+        if (IsValid(CurrentWeapon))
+        {
+            CurrentWeapon->SetWeaponNetActive(true);
+            CurrentWeapon->EquipWeapon(this);
+        }
+
+        OnRep_CurrentWeapon(OldDeathMachine);
+
+        if (IsValid(OldDeathMachine))
+        {
+            OldDeathMachine->ForceStopFire();
+            OldDeathMachine->Destroy();
+        }
+        return;
+    }
+
+    bIsEndingDeathMachine = true;
     Client_EndDeathMachineAndSwap(WeaponToEquip);
 
-    float AnimDuration = (SwapWeaponMontage ? SwapWeaponMontage->GetPlayLength() : 1.0f) / GetSwapPlayRate();
-    GetWorldTimerManager().SetTimer(
+    const float AnimDuration = (SwapWeaponMontage ? SwapWeaponMontage->GetPlayLength() : 1.0f) / FMath::Max(GetSwapPlayRate(), 0.1f);
+    TWeakObjectPtr<ABaseWeapon> WeakWeaponToEquip = WeaponToEquip;
+
+    World->GetTimerManager().SetTimer(
         SwapFailSafeHandle,
-        FTimerDelegate::CreateWeakLambda(this, [this, WeaponToEquip]()
+        FTimerDelegate::CreateWeakLambda(this, [this, WeakWeaponToEquip]()
             {
-                if (IsValid(ActiveDeathMachine) && IsValid(WeaponToEquip))
+                if (!bIsDeathMachineActive && !IsValid(ActiveDeathMachine)) return;
+
+                ABaseWeapon* SafeTarget = WeakWeaponToEquip.IsValid() ? WeakWeaponToEquip.Get() : GetBestAvailableWeapon();
+                if (IsValid(SafeTarget))
                 {
-                    PendingWeaponForSwap = WeaponToEquip;
+                    ServerPendingWeapon = SafeTarget;
                     CompleteWeaponSwap();
+                }
+                else
+                {
+                    ABaseWeapon* OldDM = ActiveDeathMachine;
+                    ActiveDeathMachine = nullptr;
+                    bIsDeathMachineActive = false;
+                    bIsEndingDeathMachine = false;
+                    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
+                    PreDeathMachineWeapon = nullptr;
+                    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PreDeathMachineWeapon, this);
+                    CurrentWeapon = nullptr;
+                    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
+                    OnRep_CurrentWeapon(OldDM);
+                    if (IsValid(OldDM)) OldDM->Destroy();
                 }
             }),
         AnimDuration + 0.5f,
@@ -1477,34 +2216,55 @@ void AHama::RemoveDeathMachine()
     );
 }
 
+void AHama::ForceRemoveDeathMachineImmediate()
+{
+    if (!HasAuthority()) return;
+    if (!bIsDeathMachineActive && !IsValid(ActiveDeathMachine)) return;
+
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().ClearTimer(DeathMachineTimerHandle);
+        World->GetTimerManager().ClearTimer(SwapFailSafeHandle);
+        World->GetTimerManager().ClearTimer(PendingSwapCompleteTimerHandle);
+    }
+
+    ABaseWeapon* OldDM = ActiveDeathMachine;
+    ABaseWeapon* TargetWeapon = IsValid(PreDeathMachineWeapon) ? PreDeathMachineWeapon.Get() : GetBestAvailableWeapon();
+
+    ActiveDeathMachine = nullptr;
+    bIsDeathMachineActive = false;
+    bIsEndingDeathMachine = false;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
+
+    PreDeathMachineWeapon = nullptr;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PreDeathMachineWeapon, this);
+
+    if (CurrentWeapon == OldDM)
+    {
+        CurrentWeapon = TargetWeapon;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
+
+        if (IsValid(CurrentWeapon))
+        {
+            CurrentWeapon->SetWeaponNetActive(true);
+            CurrentWeapon->EquipWeapon(this);
+        }
+
+        OnRep_CurrentWeapon(OldDM);
+    }
+
+    if (IsValid(OldDM))
+    {
+        OldDM->ForceStopFire();
+        OldDM->Destroy();
+    }
+}
+
 void AHama::Client_EndDeathMachineAndSwap_Implementation(ABaseWeapon* WeaponToEquip)
 {
     if (!IsValid(WeaponToEquip)) return;
 
     SwapWeapon(WeaponToEquip);
-}
-
-void AHama::Server_CancelSwap_Implementation()
-{
-    PendingWeaponForSwap = nullptr;
-}
-
-void AHama::Multicast_PlaySwapMontage_Implementation(float PlayRate)
-{
-    if (IsLocallyControlled()) return;
-    if (SwapWeaponMontage) PlayAnimMontage(SwapWeaponMontage, PlayRate);
-}
-
-void AHama::Multicast_StopSwapMontage_Implementation()
-{
-    if (IsLocallyControlled()) return;
-    if (UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
-    {
-        if (SwapWeaponMontage && AnimInstance->Montage_IsPlaying(SwapWeaponMontage))
-        {
-            AnimInstance->Montage_Stop(0.1f, SwapWeaponMontage);
-        }
-    }
 }
 
 ABaseWeapon* AHama::GetWeaponByClass(TSubclassOf<ABaseWeapon> WeaponClassToCheck) const
@@ -1596,18 +2356,22 @@ void AHama::InitializeDownedWeapon()
 {
     if (!HasAuthority() || !DownedPistolClass || IsValid(DownedWeaponInstance)) return;
 
+    UWorld* World = GetWorld();
+    if (!World) return;
+
     FActorSpawnParameters SpawnParams;
     SpawnParams.Owner = this;
     SpawnParams.Instigator = this;
     SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
-    DownedWeaponInstance = GetWorld()->SpawnActor<ABaseWeapon>(DownedPistolClass, GetActorTransform(), SpawnParams);
+    DownedWeaponInstance = World->SpawnActor<ABaseWeapon>(DownedPistolClass, GetActorTransform(), SpawnParams);
     if (DownedWeaponInstance)
     {
         DownedWeaponInstance->AttachToComponent(GetMesh(), FAttachmentTransformRules::SnapToTargetNotIncludingScale, SocketName);
         DownedWeaponInstance->SetActorHiddenInGame(true);
         DownedWeaponInstance->SetActorEnableCollision(false);
         DownedWeaponInstance->SetActorTickEnabled(false);
+        DownedWeaponInstance->SetWeaponNetActive(false);
     }
 }
 
@@ -1631,11 +2395,10 @@ void AHama::EquipDownedWeapon()
 
     if (HamaAbilityComponent) HamaAbilityComponent->StopAllAbilities();
 
-    PendingWeaponForSwap = nullptr;
-    GetWorldTimerManager().ClearTimer(SwapFailSafeHandle);
-    Multicast_StopSwapMontage();
+    ForceCancelSwapOnServer(true, true);
 
     ABaseWeapon* WeaponBeforeDown = CurrentWeapon;
+    ABaseWeapon* DeathMachineToDestroy = nullptr;
 
     if (IsValid(WeaponBeforeDown))
     {
@@ -1645,18 +2408,19 @@ void AHama::EquipDownedWeapon()
 
     if (bIsDeathMachineActive || (IsValid(ActiveDeathMachine) && WeaponBeforeDown == ActiveDeathMachine))
     {
-        PreDownWeapon = IsValid(PreDeathMachineWeapon) ? PreDeathMachineWeapon : PrimaryWeapon;
+        PreDownWeapon = IsValid(PreDeathMachineWeapon) ? PreDeathMachineWeapon.Get() : GetBestAvailableWeapon();
 
-        GetWorldTimerManager().ClearTimer(DeathMachineTimerHandle);
-
-        if (IsValid(ActiveDeathMachine))
+        if (UWorld* World = GetWorld())
         {
-            ActiveDeathMachine->ForceStopFire();
-            ActiveDeathMachine->Destroy();
-            ActiveDeathMachine = nullptr;
+            World->GetTimerManager().ClearTimer(DeathMachineTimerHandle);
         }
 
+        // سڕینەوە دوادەخەین بۆ دوای OnRep_CurrentWeapon
+        DeathMachineToDestroy = ActiveDeathMachine;
+        ActiveDeathMachine = nullptr;
+
         bIsDeathMachineActive = false;
+        bIsEndingDeathMachine = false;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
 
         PreDeathMachineWeapon = nullptr;
@@ -1668,7 +2432,6 @@ void AHama::EquipDownedWeapon()
     }
 
     static const FGameplayTag DownedTag = FGameplayTag::RequestGameplayTag(FName("Weapon.Ability.CanBeUsedWhileDowned"));
-
     ABaseWeapon* TargetDownedWeapon = nullptr;
 
     TArray<ABaseWeapon*, TInlineAllocator<3>> InventoryWeapons = { PrimaryWeapon, SecondaryWeapon, ThirdWeapon };
@@ -1687,16 +2450,31 @@ void AHama::EquipDownedWeapon()
         TargetDownedWeapon = DownedWeaponInstance;
     }
 
-    if (TargetDownedWeapon)
+    if (IsValid(WeaponBeforeDown) && WeaponBeforeDown != TargetDownedWeapon && WeaponBeforeDown != DeathMachineToDestroy)
     {
-        CurrentWeapon = TargetDownedWeapon;
-        CurrentWeapon->EquipWeapon(this);
-
-        TargetDownedWeapon->ResetDownedAmmo(bUsingFallbackInstance);
+        WeaponBeforeDown->SetActorHiddenInGame(true);
+        WeaponBeforeDown->SetActorEnableCollision(false);
+        WeaponBeforeDown->SetWeaponNetActive(false);
     }
 
+    // ئەگەر هیچ چەکی Downed نەدۆزرایەوە، CurrentWeapon دەبێتە nullptr تا چەکی ئاسایی لە کاتی Downدا بەکارنەهێنێت
+    CurrentWeapon = TargetDownedWeapon;
     MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
+
+    if (IsValid(CurrentWeapon))
+    {
+        CurrentWeapon->SetWeaponNetActive(true);
+        CurrentWeapon->EquipWeapon(this);
+        CurrentWeapon->ResetDownedAmmo(bUsingFallbackInstance);
+    }
+
     OnRep_CurrentWeapon(WeaponBeforeDown);
+
+    if (IsValid(DeathMachineToDestroy))
+    {
+        DeathMachineToDestroy->ForceStopFire();
+        DeathMachineToDestroy->Destroy();
+    }
 }
 
 void AHama::RestorePreDownWeapon()
@@ -1710,77 +2488,26 @@ void AHama::RestorePreDownWeapon()
         if (WeaponWhileDowned->IsReloading()) WeaponWhileDowned->CancelReload();
     }
 
-    if (IsValid(PreDownWeapon))
+    ABaseWeapon* RestoredWeapon = IsValid(PreDownWeapon) ? PreDownWeapon.Get() : GetBestAvailableWeapon();
+    PreDownWeapon = nullptr;
+
+    if (IsValid(WeaponWhileDowned) && WeaponWhileDowned != RestoredWeapon)
     {
-        CurrentWeapon = PreDownWeapon;
-    }
-    else if (IsValid(PrimaryWeapon))
-    {
-        CurrentWeapon = PrimaryWeapon;
-    }
-    else if (IsValid(SecondaryWeapon))
-    {
-        CurrentWeapon = SecondaryWeapon;
-    }
-    else
-    {
-        CurrentWeapon = nullptr;
+        WeaponWhileDowned->SetActorHiddenInGame(true);
+        WeaponWhileDowned->SetActorEnableCollision(false);
+        WeaponWhileDowned->SetWeaponNetActive(false);
     }
 
-    PreDownWeapon = nullptr;
+    CurrentWeapon = RestoredWeapon;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
 
     if (IsValid(CurrentWeapon))
     {
+        CurrentWeapon->SetWeaponNetActive(true);
         CurrentWeapon->EquipWeapon(this);
     }
 
-    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
     OnRep_CurrentWeapon(WeaponWhileDowned);
-}
-
-void AHama::Destroyed()
-{
-    Super::Destroyed();
-
-    if (HasAuthority())
-    {
-        if (DownedWeaponInstance)
-        {
-            DownedWeaponInstance->Destroy();
-            DownedWeaponInstance = nullptr;
-        }
-
-        if (ActiveDeathMachine)
-        {
-            ActiveDeathMachine->Destroy();
-            ActiveDeathMachine = nullptr;
-        }
-
-        if (PrimaryWeapon)
-        {
-            PrimaryWeapon->Destroy();
-            PrimaryWeapon = nullptr;
-        }
-
-        if (SecondaryWeapon)
-        {
-            SecondaryWeapon->Destroy();
-            SecondaryWeapon = nullptr;
-        }
-
-        if (ThirdWeapon)
-        {
-            ThirdWeapon->Destroy();
-            ThirdWeapon = nullptr;
-        }
-
-        if (CurrentWeapon && IsValid(CurrentWeapon))
-        {
-            CurrentWeapon = nullptr;
-            PreDownWeapon = nullptr;
-            PreDeathMachineWeapon = nullptr;
-        }
-    }
 }
 
 // -----------------------------------------------------------------------------
@@ -2525,10 +3252,10 @@ void AHama::ApplyRoleVisuals(EHamaAbilityType NewRole)
     }
 }
 
-void AHama::Server_StartPerkDrink(ABasePerk* TargetPerk)
+bool AHama::Server_StartPerkDrink(ABasePerk* TargetPerk)
 {
-    if (!TargetPerk || bIsDead || !HasAuthority() || IsDowned()) return;
-    if (DrinkingPerkTimer()) return;
+    if (!TargetPerk || bIsDead || !HasAuthority() || IsDowned()) return false;
+    if (DrinkingPerkTimer()) return false;
 
     PendingPerkID = TargetPerk->GetPerkID();
 
@@ -2536,6 +3263,8 @@ void AHama::Server_StartPerkDrink(ABasePerk* TargetPerk)
 
     float DrinkDuration = DrinkPerkMontage ? DrinkPerkMontage->GetPlayLength() : 2.0f;
     GetWorldTimerManager().SetTimer(PerkDrinkTimerHandle, this, &AHama::GivePendingPerk, DrinkDuration, false);
+
+    return true;
 }
 
 void AHama::GivePendingPerk()
