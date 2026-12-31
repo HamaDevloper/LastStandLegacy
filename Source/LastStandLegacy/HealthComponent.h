@@ -38,7 +38,7 @@ public:
 
     void SetBeingRevived(bool bState, AHama* InReviver = nullptr, float InFullReviveDuration = 0.0f, bool bForceResetProgress = false);
 
-    void GrantInvulnerability(float Duration);
+    void GrantNoDamage(float Duration);
     void RestoreFullHealth();
 
     // --- Getters ---
@@ -135,7 +135,7 @@ protected:
     UFUNCTION(BlueprintCallable)
     float GetCurrentHealth() const { return CurrentHealth; }
 
-    float InvulnerableEndTime = 0.0f;
+    float NoDamageEndTime = 0.0f;
 
 public:
     void RestoreHealthFromRewind(float TargetHealth);

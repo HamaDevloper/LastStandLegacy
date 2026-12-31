@@ -285,7 +285,7 @@ void UHealthComponent::ApplyDamage(float Amount, AActor* DamageCauser)
         return;
     }
 
-    if (InvulnerableEndTime > 0.0f && GetServerTime() < InvulnerableEndTime)
+    if (NoDamageEndTime > 0.0f && GetServerTime() < NoDamageEndTime)
     {
         return;
     }
@@ -367,6 +367,16 @@ void UHealthComponent::RegenerateHealth()
             OnRep_CurrentHealth(OldHealth);
         }
     }
+}
+
+void UHealthComponent::GrantNoDamage(float Duration)
+{
+    if (!GetOwner() || !GetOwner()->HasAuthority() || Duration <= 0.0f || (OwnerCharacter && OwnerCharacter->bIsDead))
+    {
+        return;
+    }
+
+    NoDamageEndTime = FMath::Max(NoDamageEndTime, GetServerTime() + Duration);
 }
 
 void UHealthComponent::SetMaxHealth(float NewMaxHealth, bool bUpdateCurrentHealth)

@@ -40,7 +40,7 @@ bool UGobbleGumAction_AegisBurst::HandlePrePlayerDowned()
 
     // ١. گەڕاندنەوەی خوێن بۆ ١٠٠٪ و پێدانی ٣ چرکە بەرگری
     HealthComp->RestoreFullHealth();
-    HealthComp->GrantInvulnerability(InvulnerabilityDuration);
+    HealthComp->GrantNoDamage(InvulnerabilityDuration);
 
     // ٢. دوورخستنەوەی زۆمبییەکانی دەوروبەر
     TriggerRadialBlast(OwnerChar);

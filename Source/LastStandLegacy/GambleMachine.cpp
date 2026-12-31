@@ -40,8 +40,8 @@ void AGambleMachine::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLi
     Params.bIsPushBased = true;
 
     Params.Condition = COND_None;
-    DOREPLIFETIME_WITH_PARAMS_FAST(AGambleMachine, MachineState, Params);
     DOREPLIFETIME_WITH_PARAMS_FAST(AGambleMachine, CurrentGambler, Params);
+    DOREPLIFETIME_WITH_PARAMS_FAST(AGambleMachine, MachineState, Params);
 }
 
 bool AGambleMachine::CanInteract(AHama* InteractingPlayer)
@@ -80,11 +80,13 @@ bool AGambleMachine::Client_PreInteract(AHama* InteractingPlayer)
 
 void AGambleMachine::Interact(AHama* InteractingPlayer)
 {
-    if (!IsValid(InteractingPlayer) || !CanInteract(InteractingPlayer)) return;
+    if (!IsValid(InteractingPlayer) || !CanInteract(InteractingPlayer) || !HasAuthority()) return;
     if (!IsWithinRange(InteractingPlayer, this)) return;
 
     if (MachineState == EGambleState::Idle)
     {
+        if (GamblePrice < 0 || !GetWorld()) return;
+
         AHamaPlayerState* PS = InteractingPlayer->GetPlayerState<AHamaPlayerState>();
         if (!PS || PS->GetPoints() < GamblePrice) return;
 
@@ -99,7 +101,7 @@ void AGambleMachine::Interact(AHama* InteractingPlayer)
 
 void AGambleMachine::StartGamble(AHama* Gambler)
 {
-    if (!HasAuthority()) return;
+    if (!HasAuthority() || !IsValid(Gambler)) return;
 
     UWorld* World = GetWorld();
     if (!World) return;

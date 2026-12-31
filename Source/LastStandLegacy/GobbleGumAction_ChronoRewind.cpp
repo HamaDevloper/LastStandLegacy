@@ -138,7 +138,7 @@ void UGobbleGumAction_ChronoRewind::TriggerRewind()
     HealthComp->RestoreHealthFromRewind(TargetSnap.Health);
     if (PostRewindInvulnerabilityDuration > 0.0f)
     {
-        HealthComp->GrantInvulnerability(PostRewindInvulnerabilityDuration);
+        HealthComp->GrantNoDamage(PostRewindInvulnerabilityDuration);
     }
 
     // ٦. گەڕاندنەوەی فیشەک ئەگەر هێشتا هەمان چەکی بەدەستەوە بێت
@@ -161,9 +161,9 @@ void UGobbleGumAction_ChronoRewind::StunNearbyZombies(UWorld* World, const FVect
 
     const float StunRadiusSq = FMath::Square(StunRadius);
 
-    // تێبینی: ئەگەر ناوی لیستی زۆمبییە زیندووەکان لە UZombieDirectorSubsystem جیاوازە، تەنیا ناوی GetActiveZombies() بگۆڕە
-    for (AZombie* Zombie : Director->GetActiveZombies())
+    for (const TWeakObjectPtr<AZombie>& WeakZombie : Director->GetActiveZombies())
     {
+        AZombie* Zombie = WeakZombie.Get();
         if (!IsValid(Zombie)) continue;
 
         if (FVector::DistSquared(Zombie->GetActorLocation(), Origin) <= StunRadiusSq)

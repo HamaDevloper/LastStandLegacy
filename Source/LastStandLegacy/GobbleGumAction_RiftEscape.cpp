@@ -105,7 +105,7 @@ void UGobbleGumAction_RiftEscape::ActivateAction_Implementation(ACharacter* Char
     {
         if (UHealthComponent* HealthComp = HamaChar->FindComponentByClass<UHealthComponent>())
         {
-            HealthComp->GrantInvulnerability(PostTeleportInvulnerabilityDuration);
+            HealthComp->GrantNoDamage(PostTeleportInvulnerabilityDuration);
         }
     }
 

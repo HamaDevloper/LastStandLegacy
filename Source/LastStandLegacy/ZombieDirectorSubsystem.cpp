@@ -322,7 +322,7 @@ void UZombieDirectorSubsystem::ExecuteElectricCherryBlast(AActor* InstigatorPawn
 void UZombieDirectorSubsystem::Tick(float DeltaTime)
 {
     Super::Tick(DeltaTime);
-    return;
+   
     UWorld* World = GetWorld();
     if (!World || World->GetNetMode() == NM_Client) return;
     if (ActiveZombies.IsEmpty()) return;

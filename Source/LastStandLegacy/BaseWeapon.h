@@ -23,7 +23,7 @@ class UAimOffsetBlendSpace1D;
 class UGobbleGumComponent;
 class AWeaponProjectile;
 
-DECLARE_DELEGATE_TwoParams(FOnAmmoChangedSignature, int32, int32);
+DECLARE_DELEGATE_ThreeParams(FOnAmmoChanged, int32 /*CurrentAmmo*/, int32 /*LeftCurrentAmmo*/, int32 /*ReserveAmmo*/);
 DECLARE_MULTICAST_DELEGATE(FOnWeaponDataInitializedSignature);
 
 UENUM(BlueprintType)
@@ -183,7 +183,7 @@ class LASTSTANDLEGACY_API ABaseWeapon : public AActor
 public:
     ABaseWeapon();
 
-    FOnAmmoChangedSignature OnAmmoChanged;
+    FOnAmmoChanged OnAmmoChanged;
     FOnWeaponDataInitializedSignature OnWeaponDataInitialized;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Mesh")
@@ -200,11 +200,12 @@ public:
 protected:
     virtual void BeginPlay() override;
     virtual void OnRep_Owner() override;
-    void UpdateCachedReferences();
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
     float CalculateDamageBySurface(const FHitResult& Hit);
 
 public:
+    void UpdateCachedReferences();
+
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Data")
     UDataTable* WeaponDataTable;
 
@@ -318,8 +319,7 @@ protected:
     UPROPERTY()
     TObjectPtr<APlayerController> OwnerController;
 
-    UPROPERTY()
-    mutable TObjectPtr<ALastStandLegacyGameState> GSCache;
+    mutable TWeakObjectPtr<ALastStandLegacyGameState> GSCache;
 
     UPROPERTY(Transient)
     mutable TObjectPtr<UGobbleGumComponent> CachedGobbleGumComp = nullptr;
@@ -342,6 +342,7 @@ public:
     bool HasAmmo() const;
     void RestoreAmmoFromRewind(int32 TargetClipAmmo, int32 TargetReserveAmmo, int32 TargetLeftClipAmmo = 0);
     int32 GetCurrentAmmo() const { return CurrentAmmo; }
+    int32 GetLeftCurrentAmmo() const { return LeftCurrentAmmo; }
     int32 GetReserveAmmo() const { return ReserveAmmo; }
     int32 GetMaxClipAmmo() const { return MaxAmmoInClip; }
     FName GetWeaponRowName() const { return WeaponRowName; }
@@ -380,7 +381,6 @@ public:
     FORCEINLINE bool IsAkimbo() const { return CurrentWeaponData.bIsAkimbo; }
     FORCEINLINE FName GetLeftHandSocketName() const { return CurrentWeaponData.LeftHandSocketName; }
     FORCEINLINE bool IsAutomatic() const { return CurrentWeaponData.FireMode == EWeaponFireMode::Automatic; }
-    FORCEINLINE int32 GetLeftCurrentAmmo() const { return LeftCurrentAmmo; }
 
     void StartLeftFire();
     void StopLeftFire();
@@ -438,4 +438,7 @@ private:
 
     TMap<int32, TWeakObjectPtr<AWeaponProjectile>> LocalVisualProjectiles;
     int32 NextVisualProjectileId = 1;
+
+    UPROPERTY(Transient)
+    FName LastInitializedRowName = NAME_None;
 };

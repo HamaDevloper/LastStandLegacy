@@ -14,7 +14,7 @@
 UGobbleGumComponent::UGobbleGumComponent()
 {
 #if !UE_BUILD_SHIPPING
-        PrimaryComponentTick.bCanEverTick = true;
+        PrimaryComponentTick.bCanEverTick = false;
         PrimaryComponentTick.TickInterval = 0.1f;
 #else
         PrimaryComponentTick.bCanEverTick = false;

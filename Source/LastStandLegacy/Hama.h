@@ -39,7 +39,7 @@ struct FInputActionInstance;
 struct FLegacySavedWeapon;
 
 //DECLARE_MULTICAST_DELEGATE_OneParam(FOnWeaponChanged, ABaseWeapon*);
-DECLARE_DELEGATE_TwoParams(FOnAmmoUpdateDelegate, int32, int32);
+DECLARE_DELEGATE_ThreeParams(FOnAmmoUpdateDelegate, int32, int32, int32);
 DECLARE_DELEGATE_OneParam(FOnInteractUpdateDelegate, const FText&);
 DECLARE_DELEGATE_OneParam(FOnCrosshairUpdateDelegate, bool);
 DECLARE_DELEGATE_OneParam(FOnPerksChangedSignature, const TArray<FName>& /*CurrentPerks*/);
@@ -503,7 +503,7 @@ public:
         void RemoveCurrentWeapon();
 
     protected:
-        void HandleAmmoChanged(int32 CurrentAmmo, int32 ReserveAmmo);
+        void HandleAmmoChanged(int32 NewCurrentAmmo, int32 NewLeftCurrentAmmo, int32 NewReserveAmmo);
 
         // -----------------------------------------------------------------------------
         // AAA Dynamic Perk System

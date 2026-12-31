@@ -151,7 +151,7 @@ private:
 public:
     // --- Event Handlers ---
     UFUNCTION()
-    void HandleAmmoUpdate(int32 CurrentAmmo, int32 ReserveAmmo);
+    void HandleAmmoUpdate(int32 CurrentAmmo, int32 LeftCurrentAmmo, int32 ReserveAmmo);
 
     UFUNCTION()
     void HandleInteractUpdate(const FText& Message);

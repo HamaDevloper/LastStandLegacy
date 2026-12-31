@@ -135,12 +135,11 @@ void UHamaMainWidget::BindCharacter(AHama* InHama)
     ABaseWeapon* CurrentWep = CachedHamaChar->GetCurrentWeapon();
     if (CurrentWep)
     {
-        CurrentWep->OnAmmoChanged.BindUObject(this, &UHamaMainWidget::HandleAmmoUpdate);
-        HandleAmmoUpdate(CurrentWep->GetCurrentAmmo(), CurrentWep->GetReserveAmmo());
+        HandleAmmoUpdate(CurrentWep->GetCurrentAmmo(), CurrentWep->GetLeftCurrentAmmo(), CurrentWep->GetReserveAmmo());
     }
     else
     {
-        HandleAmmoUpdate(0, 0);
+        HandleAmmoUpdate(0, 0, 0);
     }
 }
 
@@ -276,16 +275,17 @@ void UHamaMainWidget::HandleRoundUpdate(int32 NewRound)
     }
 }
 
-void UHamaMainWidget::HandleAmmoUpdate(int32 CurrentAmmo, int32 ReserveAmmo)
+void UHamaMainWidget::HandleAmmoUpdate(int32 CurrentAmmo, int32 LeftCurrentAmmo, int32 ReserveAmmo)
 {
     if (!Ammo) return;
 
-    if (!CachedHamaChar.IsValid() || !CachedHamaChar->GetCurrentWeapon())
+    ABaseWeapon* CurrentWeapon = CachedHamaChar.IsValid() ? CachedHamaChar->GetCurrentWeapon() : nullptr;
+    if (!CurrentWeapon)
     {
         Ammo->SetText(FText::GetEmpty());
+        Ammo->SetVisibility(ESlateVisibility::Collapsed);
         if (AmmoWarningText)
         {
-            Ammo->SetVisibility(ESlateVisibility::Collapsed);
             AmmoWarningText->SetVisibility(ESlateVisibility::Collapsed);
         }
         return;
@@ -302,14 +302,13 @@ void UHamaMainWidget::HandleAmmoUpdate(int32 CurrentAmmo, int32 ReserveAmmo)
         return;
     }
 
-    ABaseWeapon* CurrentWeapon = CachedHamaChar->GetCurrentWeapon();
-
+    const bool bIsAkimbo = CurrentWeapon->IsAkimbo();
     const FText CurrentText = FText::AsNumber(CurrentAmmo, &NoGroupingOptions);
     const FText ReserveText = FText::AsNumber(ReserveAmmo, &NoGroupingOptions);
 
-    if (CurrentWeapon->IsAkimbo())
+    if (bIsAkimbo)
     {
-        const FText LeftText = FText::AsNumber(CurrentWeapon->GetLeftCurrentAmmo(), &NoGroupingOptions);
+        const FText LeftText = FText::AsNumber(LeftCurrentAmmo, &NoGroupingOptions);
         static const FText AkimboAmmoPattern = LOCTEXT("AkimboAmmoFormat", "{0} | {1} / {2}");
         Ammo->SetText(FText::Format(AkimboAmmoPattern, LeftText, CurrentText, ReserveText));
     }
@@ -321,8 +320,7 @@ void UHamaMainWidget::HandleAmmoUpdate(int32 CurrentAmmo, int32 ReserveAmmo)
 
     if (AmmoWarningText)
     {
-        const bool bIsAkimbo = CurrentWeapon->IsAkimbo();
-        const int32 TotalInClips = bIsAkimbo ? (CurrentAmmo + CurrentWeapon->GetLeftCurrentAmmo()) : CurrentAmmo;
+        const int32 TotalInClips = bIsAkimbo ? (CurrentAmmo + LeftCurrentAmmo) : CurrentAmmo;
         const int32 MaxClipSize = bIsAkimbo ? (CurrentWeapon->GetMaxClipAmmo() * 2) : CurrentWeapon->GetMaxClipAmmo();
         const int32 LowAmmoThreshold = FMath::RoundToInt(MaxClipSize * 0.25f);
 

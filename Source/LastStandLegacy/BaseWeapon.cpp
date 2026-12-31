@@ -75,77 +75,87 @@ void ABaseWeapon::UpdateCachedReferences()
 void ABaseWeapon::InitializeWeaponData()
 {
     if (!WeaponDataTable || WeaponRowName.IsNone()) return;
+    if (bInitilize && LastInitializedRowName == WeaponRowName) return;
 
-    FWeaponData* Row = WeaponDataTable->FindRow<FWeaponData>(WeaponRowName, TEXT("Weapon Context"));
+    const FWeaponData* Row = WeaponDataTable->FindRow<FWeaponData>(WeaponRowName, TEXT("Weapon Context"));
     if (!Row) return;
 
     bInitilize = true;
+    LastInitializedRowName = WeaponRowName;
     CurrentWeaponData = *Row;
-
-    MaxAmmoInClip = CurrentWeaponData.MaxAmmoInClip;
-    CurrentAmmo = MaxAmmoInClip;
-    LeftCurrentAmmo = CurrentWeaponData.bIsAkimbo ? MaxAmmoInClip : 0;
-
-    if (CurrentWeaponData.InitialReserveAmmo >= 0)
-    {
-        ReserveAmmo = CurrentWeaponData.InitialReserveAmmo;
-    }
-    else
-    {
-        ReserveAmmo = CurrentWeaponData.MaxReserveAmmo;
-    }
-
-    Damage = CurrentWeaponData.Damage;
 
     if (HasAuthority())
     {
+        MaxAmmoInClip = FMath::Max(0, CurrentWeaponData.MaxAmmoInClip);
+        CurrentAmmo = MaxAmmoInClip;
+        LeftCurrentAmmo = CurrentWeaponData.bIsAkimbo ? MaxAmmoInClip : 0;
+
+        const int32 MaxReserve = FMath::Max(0, CurrentWeaponData.MaxReserveAmmo);
+        ReserveAmmo = (CurrentWeaponData.InitialReserveAmmo >= 0)
+            ? FMath::Clamp(CurrentWeaponData.InitialReserveAmmo, 0, MaxReserve)
+            : MaxReserve;
+
+        Damage = FMath::Max(0.f, CurrentWeaponData.Damage);
+
         MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, MaxAmmoInClip, this);
         MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, CurrentAmmo, this);
         MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, LeftCurrentAmmo, this);
         MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, ReserveAmmo, this);
         MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, Damage, this);
+        FlushNetDormancy();
+    }
+
+    const bool bIsDedicatedServer = (GetNetMode() == NM_DedicatedServer);
+    const bool bNeedMeshOnThisMachine = (!bIsDedicatedServer || CurrentWeaponData.bIsProjectileWeapon);
+
+    if (bNeedMeshOnThisMachine && WeaponMesh)
+    {
+        USkeletalMesh* Mesh = nullptr;
+        if (!CurrentWeaponData.WeaponMeshAsset.IsNull())
+        {
+            Mesh = CurrentWeaponData.WeaponMeshAsset.Get();
+            if (!Mesh)
+            {
+#if !UE_BUILD_SHIPPING
+                UE_LOG(LogTemp, Warning, TEXT("[BaseWeapon] Mesh '%s' was NOT preloaded! Synchronous load fallback triggered."), *CurrentWeaponData.WeaponMeshAsset.ToString());
+#endif
+                Mesh = CurrentWeaponData.WeaponMeshAsset.LoadSynchronous();
+            }
+        }
+
+        if (WeaponMesh->GetSkeletalMeshAsset() != Mesh)
+        {
+            WeaponMesh->SetSkeletalMeshAsset(Mesh);
+        }
+
+        if (bIsDedicatedServer)
+        {
+            WeaponMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+        }
+
+        if (!bIsDedicatedServer && LeftWeaponMesh)
+        {
+            if (CurrentWeaponData.bIsAkimbo && Mesh)
+            {
+                if (LeftWeaponMesh->GetSkeletalMeshAsset() != Mesh)
+                {
+                    LeftWeaponMesh->SetSkeletalMeshAsset(Mesh);
+                }
+                LeftWeaponMesh->SetHiddenInGame(IsHidden());
+            }
+            else
+            {
+                LeftWeaponMesh->SetSkeletalMeshAsset(nullptr);
+                LeftWeaponMesh->SetHiddenInGame(true);
+            }
+        }
     }
 
     OnWeaponDataInitialized.Broadcast();
 
-    // Bo projectile weapon la Dedicated Server-ish mesh dabet set bbet bo socket-i muzzle
-    const bool bNeedMeshOnThisMachine = (!IsRunningDedicatedServer() || CurrentWeaponData.bIsProjectileWeapon);
-
-    if (bNeedMeshOnThisMachine && WeaponMesh && !CurrentWeaponData.WeaponMeshAsset.IsNull())
+    if (!bIsDedicatedServer)
     {
-        USkeletalMesh* Mesh = CurrentWeaponData.WeaponMeshAsset.Get();
-
-        if (!Mesh)
-        {
-#if !UE_BUILD_SHIPPING
-            UE_LOG(LogTemp, Warning, TEXT("[BaseWeapon] Mesh '%s' was NOT preloaded! Synchronous load fallback triggered."), *CurrentWeaponData.WeaponMeshAsset.ToString());
-#endif
-            Mesh = CurrentWeaponData.WeaponMeshAsset.LoadSynchronous();
-        }
-
-        if (Mesh)
-        {
-            WeaponMesh->SetSkeletalMeshAsset(Mesh);
-
-            if (CurrentWeaponData.bIsProjectileWeapon && IsRunningDedicatedServer())
-            {
-                WeaponMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
-            }
-
-            if (!IsRunningDedicatedServer() && LeftWeaponMesh)
-            {
-                if (CurrentWeaponData.bIsAkimbo)
-                {
-                    LeftWeaponMesh->SetSkeletalMeshAsset(Mesh);
-                    LeftWeaponMesh->SetHiddenInGame(false);
-                }
-                else
-                {
-                    LeftWeaponMesh->SetSkeletalMeshAsset(nullptr);
-                    LeftWeaponMesh->SetHiddenInGame(true);
-                }
-            }
-        }
+        OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
     }
 }
 
@@ -424,15 +434,11 @@ bool ABaseWeapon::IsInfiniteAmmoActive() const
 {
     if (CurrentWeaponData.bInfiniteAmmo) return true;
 
-    if (GSCache) return GSCache->bIsGlobalBulletStormActive;
-
-    if (UWorld* World = GetWorld())
+    if (ALastStandLegacyGameState* GS = GetGameStateCache())
     {
-        if (ALastStandLegacyGameState* GS = World->GetGameState<ALastStandLegacyGameState>())
-        {
-            return GS->bIsGlobalBulletStormActive;
-        }
+        return GS->bIsGlobalBulletStormActive;
     }
+
     return false;
 }
 
@@ -497,7 +503,7 @@ void ABaseWeapon::HandleFireLocal(bool bIsLeftHand)
             ActiveClipAmmo = FMath::Max(0, ActiveClipAmmo - 1);
         }
 
-        OnAmmoChanged.ExecuteIfBound(CurrentAmmo, ReserveAmmo);
+        OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
     }
 
     BurstCounter = (BurstCounter >= 255) ? 1 : (BurstCounter + 1);
@@ -837,7 +843,7 @@ void ABaseWeapon::Client_ForceSyncAmmo_Implementation(int32 CurrentAmmoSync, int
     CurrentAmmo = CurrentAmmoSync;
     LeftCurrentAmmo = LeftCurrentAmmoSync;
     ReserveAmmo = ReserveAmmoSync;
-    OnAmmoChanged.ExecuteIfBound(CurrentAmmo, ReserveAmmo);
+    OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
 }
 
 void ABaseWeapon::PlayLocalHitEffects(const FHitResult& LocalHit)
@@ -917,14 +923,19 @@ URecoilComponent* ABaseWeapon::CacheRecoil()
 
 ALastStandLegacyGameState* ABaseWeapon::GetGameStateCache() const
 {
-    if (!GSCache)
+    if (ALastStandLegacyGameState* CachedGS = GSCache.Get())
     {
-        if (UWorld* World = GetWorld())
-        {
-            GSCache = World->GetGameState<ALastStandLegacyGameState>();
-        }
+        return CachedGS;
     }
-    return GSCache;
+
+    if (UWorld* World = GetWorld())
+    {
+        ALastStandLegacyGameState* GS = World->GetGameState<ALastStandLegacyGameState>();
+        GSCache = GS;
+        return GS;
+    }
+
+    return nullptr;
 }
 
 UGobbleGumComponent* ABaseWeapon::GetCachedGobbleComponents() const
@@ -964,7 +975,7 @@ void ABaseWeapon::AddReserveAmmo(int32 MaxClipAmmo)
 
     if (bEquipped && OwnerCharacter && OwnerCharacter->IsLocallyControlled())
     {
-        OnAmmoChanged.ExecuteIfBound(CurrentAmmo, ReserveAmmo);
+        OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
 
         if (CurrentAmmo <= 0 && (!IsAkimbo() || LeftCurrentAmmo <= 0))
         {
@@ -982,7 +993,7 @@ void ABaseWeapon::AddReserveAmmo(int32 MaxClipAmmo)
 void ABaseWeapon::Client_SyncReserveAmmo_Implementation(int32 AmmoToReserve)
 {
     ReserveAmmo = AmmoToReserve;
-    OnAmmoChanged.ExecuteIfBound(CurrentAmmo, ReserveAmmo);
+    OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
 
     if (CurrentAmmo <= 0 && (!IsAkimbo() || LeftCurrentAmmo <= 0))
     {
@@ -995,38 +1006,72 @@ void ABaseWeapon::ResetDownedAmmo(bool bIsFallbackWeapon)
 {
     if (!HasAuthority()) return;
 
-    if (bIsFallbackWeapon)
+    const int32 DefaultStart = (CurrentWeaponData.InitialReserveAmmo >= 0)
+        ? CurrentWeaponData.InitialReserveAmmo
+        : CurrentWeaponData.MaxReserveAmmo;
+    const int32 ClipCap = FMath::Max(0, MaxAmmoInClip);
+    const int32 MaxReserve = FMath::Max(0, CurrentWeaponData.MaxReserveAmmo);
+    const bool bWeaponIsAkimbo = IsAkimbo();
+    const bool bBothClipsEmpty = (CurrentAmmo <= 0 && (!bWeaponIsAkimbo || LeftCurrentAmmo <= 0));
+
+    const int32 OldCurrent = CurrentAmmo;
+    const int32 OldLeft = LeftCurrentAmmo;
+    const int32 OldReserve = ReserveAmmo;
+
+    if (bIsFallbackWeapon || (bBothClipsEmpty && ReserveAmmo <= 0))
     {
-        CurrentAmmo = FMath::Clamp(CurrentWeaponData.InitialReserveAmmo, 0, CurrentWeaponData.MaxAmmoInClip);
-        ReserveAmmo = FMath::Max(0, CurrentWeaponData.InitialReserveAmmo - CurrentAmmo);
+        CurrentAmmo = FMath::Clamp(DefaultStart, 0, ClipCap);
+        int32 Remaining = FMath::Max(0, DefaultStart - CurrentAmmo);
+
+        LeftCurrentAmmo = bWeaponIsAkimbo ? FMath::Clamp(Remaining, 0, ClipCap) : 0;
+        Remaining = FMath::Max(0, Remaining - LeftCurrentAmmo);
+
+        ReserveAmmo = FMath::Clamp(Remaining, 0, MaxReserve);
     }
-    else
+    else if (bBothClipsEmpty && ReserveAmmo > 0)
     {
-        if (CurrentAmmo <= 0 && ReserveAmmo <= 0)
+        const int32 RightToChamber = FMath::Min(ClipCap, ReserveAmmo);
+        CurrentAmmo = RightToChamber;
+        ReserveAmmo -= RightToChamber;
+
+        if (bWeaponIsAkimbo && ReserveAmmo > 0)
         {
-            CurrentAmmo = FMath::Clamp(CurrentWeaponData.InitialReserveAmmo, 0, CurrentWeaponData.MaxAmmoInClip);
-            ReserveAmmo = FMath::Max(0, CurrentWeaponData.InitialReserveAmmo - CurrentAmmo);
-        }
-        else if (CurrentAmmo <= 0 && ReserveAmmo > 0)
-        {
-            int32 AmmoToChamber = FMath::Min(CurrentWeaponData.MaxAmmoInClip, ReserveAmmo);
-            CurrentAmmo = AmmoToChamber;
-            ReserveAmmo -= AmmoToChamber;
+            const int32 LeftToChamber = FMath::Min(ClipCap, ReserveAmmo);
+            LeftCurrentAmmo = LeftToChamber;
+            ReserveAmmo -= LeftToChamber;
         }
     }
 
-    MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, CurrentAmmo, this);
-    MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, ReserveAmmo, this);
+    bool bChanged = false;
+    if (CurrentAmmo != OldCurrent)
+    {
+        MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, CurrentAmmo, this);
+        bChanged = true;
+    }
+    if (LeftCurrentAmmo != OldLeft)
+    {
+        MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, LeftCurrentAmmo, this);
+        bChanged = true;
+    }
+    if (ReserveAmmo != OldReserve)
+    {
+        MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, ReserveAmmo, this);
+        bChanged = true;
+    }
+
+    if (!bChanged) return;
+
+    FlushNetDormancy();
 
     if (OwnerCharacter)
     {
         if (OwnerCharacter->IsLocallyControlled())
         {
-            OnAmmoChanged.ExecuteIfBound(CurrentAmmo, ReserveAmmo);
+            OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
         }
         else
         {
-            Client_SyncDownedAmmo(CurrentAmmo, ReserveAmmo);
+            Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
         }
     }
 }
@@ -1035,7 +1080,7 @@ void ABaseWeapon::Client_SyncDownedAmmo_Implementation(int32 NewCurrentAmmo, int
 {
     CurrentAmmo = NewCurrentAmmo;
     ReserveAmmo = NewReserveAmmo;
-    OnAmmoChanged.ExecuteIfBound(CurrentAmmo, ReserveAmmo);
+    OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
 }
 
 UAnimSequence* ABaseWeapon::GetAimSequence() const
@@ -1173,7 +1218,8 @@ void ABaseWeapon::RefillAmmo()
 {
     if (!HasAuthority()) return;
 
-    const bool bWasEmpty = (CurrentAmmo <= 0 && (!IsAkimbo() || LeftCurrentAmmo <= 0) && ReserveAmmo <= 0);
+    const bool bBothClipsEmpty = (CurrentAmmo <= 0 && (!IsAkimbo() || LeftCurrentAmmo <= 0));
+    const bool bWasEmpty = (bBothClipsEmpty && ReserveAmmo <= 0);
 
     FlushNetDormancy();
 
@@ -1184,9 +1230,9 @@ void ABaseWeapon::RefillAmmo()
 
     if (bEquipped && OwnerCharacter && OwnerCharacter->IsLocallyControlled())
     {
-        OnAmmoChanged.ExecuteIfBound(CurrentAmmo, ReserveAmmo);
+        OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
 
-        if (bWasEmpty || CurrentAmmo <= 0)
+        if (bWasEmpty || bBothClipsEmpty)
         {
             if (OwnerCharacter->IsSprinting()) OwnerCharacter->StopSprint();
             Reload();
@@ -1195,7 +1241,7 @@ void ABaseWeapon::RefillAmmo()
 
     if (OwnerCharacter && !OwnerCharacter->IsLocallyControlled())
     {
-        Client_OnAmmoRefilled(bWasEmpty, bEquipped , ReserveAmmo);
+        Client_OnAmmoRefilled(bWasEmpty, bEquipped, ReserveAmmo);
     }
 }
 
@@ -1207,7 +1253,7 @@ void ABaseWeapon::Client_OnAmmoRefilled_Implementation(bool bWasEmpty, bool bIsC
 
     if (!bIsCurrentWeapon || !IsEquipped()) return;
   
-    OnAmmoChanged.ExecuteIfBound(CurrentAmmo, ReserveAmmo);
+    OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
 
     if (bWasEmpty || (CurrentAmmo <= 0 && (!IsAkimbo() || LeftCurrentAmmo <= 0)))
     {
@@ -1240,52 +1286,72 @@ void ABaseWeapon::Reload()
         return;
     }
 
-    if (bBothClipsFull || !IsEquipped() || bIsReloading || !OwnerCharacter || !OwnerCharacter->IsLocallyControlled()) return;
+    if (bBothClipsFull || !IsEquipped() || bIsReloading || !OwnerCharacter || !OwnerCharacter->IsLocallyControlled())
+    {
+        return;
+    }
+
+    // لەسەر Host پێشتر bIsReloading ناکەینە true تا مەرجەکانی سێرڤەر دەربچن
+    if (HasAuthority())
+    {
+        ServerReload_Implementation();
+        return;
+    }
 
     GetWorldTimerManager().ClearTimer(ReloadTimerHandle);
     bIsReloading = true;
-
     ForceStopFire();
 
     const float FinalReloadTime = GetCalculatedReloadTime();
-    UAnimMontage* ReloadMontage = GetReloadMontage();
-
-    if (ReloadMontage)
+    if (UAnimMontage* ReloadMontage = GetReloadMontage())
     {
         const float PlayRate = (FinalReloadTime < ReloadMontage->GetPlayLength()) ? 2.0f : 1.0f;
         OwnerCharacter->PlayAnimMontage(ReloadMontage, PlayRate);
     }
 
-    if (!HasAuthority())
-    {
-        ServerReload();
-        GetWorldTimerManager().SetTimer(ReloadTimerHandle, this, &ABaseWeapon::Local_ReloadComplete, FinalReloadTime, false);
-    }
-    else
-    {
-        ServerReload_Implementation();
-    }
+    ServerReload();
+    GetWorldTimerManager().SetTimer(ReloadTimerHandle, this, &ABaseWeapon::Local_ReloadComplete, FinalReloadTime, false);
 }
 
 void ABaseWeapon::ServerReload_Implementation()
 {
-    if (!OwnerCharacter || !OwnerCharacter->SetCanInteract()) return;
-    if (!IsEquipped() || bIsReloading || ReserveAmmo <= 0) return;
+    if (!OwnerCharacter || bIsReloading) return;
 
     const bool bBothClipsFull = (CurrentAmmo >= MaxAmmoInClip && (!IsAkimbo() || LeftCurrentAmmo >= MaxAmmoInClip));
-    if (bBothClipsFull) return;
+    if (!OwnerCharacter->SetCanInteract() || !IsEquipped() || ReserveAmmo <= 0 || bBothClipsFull)
+    {
+        if (!OwnerCharacter->IsLocallyControlled())
+        {
+            Client_CancelReload();
+            Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+        }
+        return;
+    }
+
     bIsReloading = true;
     MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, bIsReloading, this);
+    ForceStopFire();
 
-    if (OwnerCharacter && OwnerCharacter->HasElectricCherry())
+    const float FinalReloadTime = GetCalculatedReloadTime();
+    if (OwnerCharacter->IsLocallyControlled())
+    {
+        if (UAnimMontage* ReloadMontage = GetReloadMontage())
+        {
+            const float PlayRate = (FinalReloadTime < ReloadMontage->GetPlayLength()) ? 2.0f : 1.0f;
+            OwnerCharacter->PlayAnimMontage(ReloadMontage, PlayRate);
+        }
+    }
+    else if (GetNetMode() != NM_DedicatedServer)
+    {
+        OnRep_Reload();
+    }
+
+    if (OwnerCharacter->HasElectricCherry())
     {
         OwnerCharacter->TriggerElectricCherry();
     }
 
-    if (OwnerCharacter && !OwnerCharacter->IsLocallyControlled()) OnRep_Reload();
-
-    float FinalReloadTime = GetCalculatedReloadTime();
-
+    GetWorldTimerManager().ClearTimer(ReloadTimerHandle);
     GetWorldTimerManager().SetTimer(ReloadTimerHandle, this, &ABaseWeapon::Server_ReloadComplete, FinalReloadTime, false);
 }
 
@@ -1305,7 +1371,7 @@ void ABaseWeapon::Local_ReloadComplete()
     }
 
     bIsReloading = false;
-    OnAmmoChanged.ExecuteIfBound(CurrentAmmo, ReserveAmmo);
+    OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
 
     if (IsAutomatic())
     {
@@ -1316,6 +1382,8 @@ void ABaseWeapon::Local_ReloadComplete()
 
 void ABaseWeapon::Server_ReloadComplete()
 {
+    if (!HasAuthority() || !bIsReloading || !OwnerCharacter) return;
+
     const int32 RightToMove = FMath::Min(MaxAmmoInClip - CurrentAmmo, ReserveAmmo);
     CurrentAmmo += RightToMove;
     ReserveAmmo -= RightToMove;
@@ -1340,7 +1408,7 @@ void ABaseWeapon::Server_ReloadComplete()
     {
         if (OwnerCharacter->IsLocallyControlled())
         {
-            OnAmmoChanged.ExecuteIfBound(CurrentAmmo, ReserveAmmo);
+            OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
             if (IsAutomatic())
             {
                 if (OwnerCharacter->bIsFireButtonHold) StartFire();
@@ -1392,6 +1460,7 @@ void ABaseWeapon::CancelReload()
 
     if (HasAuthority())
     {
+        FlushNetDormancy();
         MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, bIsReloading, this);
     }
 
@@ -1427,8 +1496,9 @@ void ABaseWeapon::Server_CancelReload_Implementation()
     }
 
     StopReloadLocal();
+    FlushNetDormancy();
     MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, bIsReloading, this);
-
+  
     if (OwnerCharacter && !OwnerCharacter->IsLocallyControlled() && GetNetMode() != NM_DedicatedServer)
     {
         OnRep_Reload();
@@ -1484,7 +1554,7 @@ void ABaseWeapon::RestoreAmmoFromRewind(int32 TargetClipAmmo, int32 TargetReserv
         {
             if (OwnerCharacter->IsLocallyControlled())
             {
-                OnAmmoChanged.ExecuteIfBound(CurrentAmmo, ReserveAmmo);
+                OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
             }
             else
             {

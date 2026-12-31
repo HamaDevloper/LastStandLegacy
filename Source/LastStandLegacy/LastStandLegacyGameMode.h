@@ -12,8 +12,7 @@ class ABasePowerUp;
 class AController;
 class ABasePerk;
 class APerkSpawnPoint;
-//class AGrenade;
-//class AMonkeyBomb;
+
 enum class EHamaAbilityType : uint8;
 
 UCLASS()

@@ -39,7 +39,7 @@ AHama::AHama(const FObjectInitializer& ObjectInitializer)
     : Super(ObjectInitializer.SetDefaultSubobjectClass<UHamaMovementComponent>(ACharacter::CharacterMovementComponentName))
 {
     PrimaryActorTick.bCanEverTick = true;
-    PrimaryActorTick.bStartWithTickEnabled = true;
+    PrimaryActorTick.bStartWithTickEnabled = false;
 
     bReplicates = true;
     SetReplicateMovement(true);
@@ -332,6 +332,8 @@ void AHama::PossessedBy(AController* NewController)
 
     if (HasAuthority() && !bIsDead)
     {
+        ABaseWeapon* WeaponBeforeRestore = CurrentWeapon;
+
         if (!TryRestoreLegacyKeeperWeapons())
         {
             if (!IsValid(PrimaryWeapon) && !IsValid(SecondaryWeapon) && !IsValid(ThirdWeapon))
@@ -339,12 +341,17 @@ void AHama::PossessedBy(AController* NewController)
                 CreateDefaultWeapon();
             }
         }
+
+        if (IsValid(CurrentWeapon) && CurrentWeapon == WeaponBeforeRestore)
+        {
+            CurrentWeapon->UpdateCachedReferences();
+            CurrentWeapon->SetWeaponNetActive(true);
+        }
     }
 }
 
 void AHama::UnPossessed()
 {
-    // ١. هەموو شتێک کە پێویستی بە GetController() یان IsLocallyControlled() هەیە، دەبێت پێش Super بێت
     if (HasAuthority())
     {
         ForceCancelSwapOnServer(true, true);
@@ -366,14 +373,11 @@ void AHama::UnPossessed()
     if (IsValid(CurrentWeapon))
     {
         CurrentWeapon->ForceStopFire();
-        if (CurrentWeapon->IsReloading())
-        {
-            CurrentWeapon->CancelReload();
-        }
-        // ئەگەر Pawn لە دنیای یاری دەمێنێتەوە بێ خاوەن، Replicationی چەکەکە بوەستێنە
+        CurrentWeapon->CancelReload();
         if (HasAuthority())
         {
             CurrentWeapon->SetWeaponNetActive(false);
+            CurrentWeapon->FlushNetDormancy();
         }
     }
 
@@ -397,10 +401,12 @@ void AHama::UnPossessed()
     {
         MoveComp->StopMovementImmediately();
         MoveComp->ClearAccumulatedForces();
-        // تێبینی: ئەگەر لە UHamaMovementComponentدا فلەگی وەک slide/dive/aim هەن، لێرە ریستیان بکەوە
+        MoveComp->ResetMovementFlags();
     }
 
     ConsumeMovementInputVector();
+
+    OwnerController = nullptr;
 
     Super::UnPossessed();
 }
@@ -429,16 +435,18 @@ void AHama::NotifyControllerChanged()
 
         if (IsValid(CurrentWeapon))
         {
+            CurrentWeapon->OnAmmoChanged.Unbind();
+            CurrentWeapon->OnWeaponDataInitialized.RemoveAll(this);
             CurrentWeapon->ForceStopFire();
-            if (CurrentWeapon->IsReloading())
-            {
-                CurrentWeapon->CancelReload();
-            }
+            CurrentWeapon->CancelReload();
         }
 
         if (IsValid(PendingWeaponForSwap) && PendingWeaponForSwap != CurrentWeapon)
         {
+            PendingWeaponForSwap->OnAmmoChanged.Unbind();
+            PendingWeaponForSwap->OnWeaponDataInitialized.RemoveAll(this);
             PendingWeaponForSwap->SetActorHiddenInGame(true);
+
             if (PendingWeaponForSwap->LeftWeaponMesh)
             {
                 PendingWeaponForSwap->LeftWeaponMesh->SetHiddenInGame(true);
@@ -455,6 +463,29 @@ void AHama::NotifyControllerChanged()
                 AnimInstance->Montage_Stop(0.1f, SwapWeaponMontage);
             }
         }
+    }
+    else if (IsLocallyControlled() && IsValid(CurrentWeapon))
+    {
+        CurrentWeapon->UpdateCachedReferences();
+
+        CurrentWeapon->OnWeaponDataInitialized.RemoveAll(this);
+        if (!CurrentWeapon->IsDataInitialized())
+        {
+            CurrentWeapon->OnWeaponDataInitialized.AddUObject(this, &AHama::UpdateAnimInstanceWeapon);
+        }
+        else
+        {
+            UpdateAnimInstanceWeapon();
+        }
+
+        UpdateWeaponVisibility();
+
+        CurrentWeapon->OnAmmoChanged.BindUObject(this, &AHama::HandleAmmoChanged);
+        HandleAmmoChanged(
+            CurrentWeapon->GetCurrentAmmo(),
+            CurrentWeapon->GetLeftCurrentAmmo(),
+            CurrentWeapon->GetReserveAmmo()
+        );
     }
 }
 
@@ -1312,7 +1343,7 @@ void AHama::OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon)
             PendingWeaponForSwap = nullptr;
             bPendingPostSwapActions = false;
             ExpectedPostSwapWeapon.Reset();
-            HandleAmmoChanged(0, 0);
+            HandleAmmoChanged(0, 0, 0);
         }
 
         UpdateAnimInstanceWeapon();
@@ -1380,7 +1411,7 @@ void AHama::OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon)
     {
         CurrentWeapon->OnAmmoChanged.Unbind();
         CurrentWeapon->OnAmmoChanged.BindUObject(this, &AHama::HandleAmmoChanged);
-        HandleAmmoChanged(CurrentWeapon->GetCurrentAmmo(), CurrentWeapon->GetReserveAmmo());
+        HandleAmmoChanged(CurrentWeapon->GetCurrentAmmo(), CurrentWeapon->GetLeftCurrentAmmo(), CurrentWeapon->GetReserveAmmo());
 
         if (bPendingPostSwapActions)
         {
@@ -1428,11 +1459,11 @@ void AHama::AttachWeaponToMesh(ABaseWeapon* WeaponToAttach)
     }
 }
 
-void AHama::HandleAmmoChanged(int32 CurrentAmmo, int32 ReserveAmmo)
+void AHama::HandleAmmoChanged(int32 NewCurrentAmmo, int32 NewLeftCurrentAmmo, int32 NewReserveAmmo)
 {
     if (IsLocallyControlled())
     {
-        OnAmmoUpdateEvent.ExecuteIfBound(CurrentAmmo, ReserveAmmo);
+        OnAmmoUpdateEvent.ExecuteIfBound(NewCurrentAmmo, NewLeftCurrentAmmo, NewReserveAmmo);
     }
 }
 
