@@ -24,4 +24,8 @@ protected:
     // ئەگەر بکرێتە True، تەنانەت ژوورە داخراوەکانیش دەکرێنەوە بۆ تەلەپۆرت (بۆ Speedrun)
     UPROPERTY(EditDefaultsOnly, Category = "RiftEscape")
     bool bAllowLockedZones = false;
+
+    //bo parastni player la damage
+    UPROPERTY(EditDefaultsOnly, Category = "RiftEscape", meta = (ClampMin = "0.0"))
+    float PostTeleportInvulnerabilityDuration = 1.5f;
 };

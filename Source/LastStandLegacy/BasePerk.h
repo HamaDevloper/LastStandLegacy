@@ -82,7 +82,6 @@ public:
 
     bool TryClaimLooseChange(AHama* InteractingPlayer);
 private:
-    static constexpr float MaxInteractDistanceSq = 250.0f * 250.0f;
 
     FText CachedInteractMessage;
     int32 CachedCost = -1;

@@ -25,9 +25,10 @@ void UGobbleGumAction_RiftEscape::ActivateAction_Implementation(ACharacter* Char
 
     const FVector CurrentLocation = HamaChar->GetActorLocation();
     const float MinDistSq = FMath::Square(MinTeleportDistance);
+    const float MinFallbackDistSq = FMath::Square(200.0f);
 
-    TArray<ARiftAnchor*> FarAnchors;
-    TArray<ARiftAnchor*> FallbackAnchors;
+    TArray<ARiftAnchor*, TInlineAllocator<16>> FarAnchors;
+    TArray<ARiftAnchor*, TInlineAllocator<16>> FallbackAnchors;
 
     for (TActorIterator<ARiftAnchor> It(World); It; ++It)
     {
@@ -47,7 +48,7 @@ void UGobbleGumAction_RiftEscape::ActivateAction_Implementation(ACharacter* Char
         {
             FarAnchors.Add(Anchor);
         }
-        else if (DistSq > FMath::Square(200.0f)) 
+        else if (DistSq > MinFallbackDistSq)
         {
             FallbackAnchors.Add(Anchor);
         }
@@ -60,13 +61,13 @@ void UGobbleGumAction_RiftEscape::ActivateAction_Implementation(ACharacter* Char
         HamaChar->StopSprint();
     }
 
-    if (UCharacterMovementComponent* MoveComp = HamaChar->GetCharacterMovement())
+    UCharacterMovementComponent* MoveComp = HamaChar->GetCharacterMovement();
+    if (MoveComp)
     {
         MoveComp->StopMovementImmediately();
     }
 
-    // هەوڵدان بۆ گواستنەوە بۆ خاڵێکی هەڕەمەکی؛ ئەگەر زۆمبی لەسەر خاڵی یەکەم وەستابوو، یەکسەر خاڵێکی تر تاقی دەکاتەوە
-    auto TryTeleportToPool = [&](TArray<ARiftAnchor*>& Pool) -> ARiftAnchor*
+    auto TryTeleportToPool = [&](TArray<ARiftAnchor*, TInlineAllocator<16>>& Pool) -> ARiftAnchor*
         {
             while (Pool.Num() > 0)
             {
@@ -74,7 +75,10 @@ void UGobbleGumAction_RiftEscape::ActivateAction_Implementation(ACharacter* Char
                 ARiftAnchor* Candidate = Pool[RandIdx];
                 const FRotator YawOnlyRot(0.0f, Candidate->GetActorRotation().Yaw, 0.0f);
 
-                if (HamaChar->TeleportTo(Candidate->GetActorLocation(), YawOnlyRot, false, false))
+                FVector SafeLoc = Candidate->GetActorLocation();
+                World->FindTeleportSpot(HamaChar, SafeLoc, YawOnlyRot);
+
+                if (HamaChar->TeleportTo(SafeLoc, YawOnlyRot, false, false))
                 {
                     return Candidate;
                 }
@@ -91,6 +95,19 @@ void UGobbleGumAction_RiftEscape::ActivateAction_Implementation(ACharacter* Char
     }
 
     if (!ChosenAnchor) return;
+
+    if (MoveComp)
+    {
+        MoveComp->bJustTeleported = true;
+    }
+
+    if (PostTeleportInvulnerabilityDuration > 0.0f)
+    {
+        if (UHealthComponent* HealthComp = HamaChar->FindComponentByClass<UHealthComponent>())
+        {
+            HealthComp->GrantInvulnerability(PostTeleportInvulnerabilityDuration);
+        }
+    }
 
     Super::ActivateAction_Implementation(CharacterOwner);
 

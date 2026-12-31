@@ -234,6 +234,7 @@ public:
 
     // لێدانی کارەبای Electric Cherry لەسەر سێرڤەر
     void ApplyElectricStun();
+    void ApplyStun(float Duration);
 
 protected:
     float StunEndTime = 0.f;

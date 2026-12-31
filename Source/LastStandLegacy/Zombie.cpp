@@ -1269,3 +1269,56 @@ void AZombie::OnRep_StunCount()
         }
     }
 }
+
+void AZombie::ApplyStun(float Duration)
+{
+    if (!HasAuthority() || bIsDead || PoolState != EZombiePoolState::Alive || Duration <= 0.f)
+    {
+        return;
+    }
+
+    UWorld* World = GetWorld();
+    if (!World) return;
+
+    const float Now = World->GetTimeSeconds();
+
+    // پاراستنی Stunـی درێژتر (وەک ApplyElectricStun) تا ستەنی کورت کەم‌ی نەکاتەوە
+    StunEndTime = FMath::Max(StunEndTime, Now + Duration);
+    NextRepathAllowedTime = FMath::Max(NextRepathAllowedTime, StunEndTime + 0.05f);
+    NextAllowedAttackTime = FMath::Max(NextAllowedAttackTime, StunEndTime + 0.15f);
+
+    // سەرەتا ActiveAttackMontage خەزن و سفر دەکەینەوە تا OnAttackMontageEnded دووبارە کار نەکات
+    UAnimMontage* MontageToStop = ActiveAttackMontage.Get();
+    ActiveAttackMontage.Reset();
+    bIsAttacking = false;
+
+    if (CachedAIController)
+    {
+        CachedAIController->StopMovement();
+        CachedAIController->ClearFocus(EAIFocusPriority::Gameplay);
+    }
+
+    if (CachedMovement)
+    {
+        CachedMovement->StopMovementImmediately();
+        CachedMovement->Velocity = FVector::ZeroVector;
+    }
+
+    // تەنیا مۆنتاژی هێرش دەوەستێنین تا ElectrocuteMontage ئەگەر لە کاردا بێت نەبڕێت
+    if (MontageToStop)
+    {
+        if (USkeletalMeshComponent* MeshComp = GetMesh())
+        {
+            if (UAnimInstance* AnimInst = MeshComp->GetAnimInstance())
+            {
+                AnimInst->Montage_Stop(0.15f, MontageToStop);
+            }
+
+            if (IsRunningDedicatedServer())
+            {
+                MeshComp->bNoSkeletonUpdate = true;
+                MeshComp->SetComponentTickEnabled(false);
+            }
+        }
+    }
+}

@@ -1,15 +1,14 @@
 ﻿#include "GobbleGumAction_ChronoRewind.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/Controller.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "Engine/World.h"
-#include "Engine/OverlapResult.h"
-#include "CollisionQueryParams.h"
 #include "HealthComponent.h"
 #include "GobbleGumComponent.h"
 #include "BaseWeapon.h"
 #include "Zombie.h"
+#include "ZombieDirectorSubsystem.h"
 #include "Hama.h"
-#include "GameFramework/CharacterMovementComponent.h"
 
 UGobbleGumAction_ChronoRewind::UGobbleGumAction_ChronoRewind()
 {
@@ -67,7 +66,7 @@ void UGobbleGumAction_ChronoRewind::RecordSnapshot()
     Snap.ControlRotation = HamaChar->GetControlRotation();
     Snap.Health = HealthComp->CurrentHealth;
 
-    if (HamaChar->CurrentWeapon)
+    if (IsValid(HamaChar->CurrentWeapon))
     {
         Snap.WeaponActor = HamaChar->CurrentWeapon;
         Snap.ClipAmmo = HamaChar->CurrentWeapon->GetCurrentAmmo();
@@ -92,91 +91,85 @@ void UGobbleGumAction_ChronoRewind::TriggerRewind()
 
     if (HealthComp->bIsDowned || HamaChar->bIsDead) return;
 
+    UWorld* World = HamaChar->GetWorld();
+    if (!World) return;
+
     const FChronoSnapshot TargetSnap = Snapshots[0];
     const FVector CurrentLocation = HamaChar->GetActorLocation();
 
-    // ١. پاڵنانی زۆمبییەکان لە هەردوو شوێنەکە (شوێنی دەرچوون و شوێنی گەڕانەوە تا زۆمبی ڕێگری لە Teleport نەکات)
-    KnockbackNearbyZombies(HamaChar, CurrentLocation);
-    KnockbackNearbyZombies(HamaChar, TargetSnap.Location);
+    // ١. Stunکردنی زۆمبییەکان لە شوێنی دەرچوون
+    StunNearbyZombies(World, CurrentLocation);
 
-    // ٢. سفرکردنەوەی ڕاکردن و خێرایی پێش Teleport تا کارەکتەر لە شوێنە نوێیەکەدا نەخلیسکێت
+    // ٢. سفرکردنەوەی ڕاکردن و خێرایی پێش Teleport تا کاراکتەر لە شوێنە نوێیەکەدا نەخلیسکێت
     if (HamaChar->IsSprinting())
     {
         HamaChar->StopSprint();
     }
 
-    if (UCharacterMovementComponent* MoveComp = HamaChar->GetCharacterMovement())
+    UCharacterMovementComponent* MoveComp = HamaChar->GetCharacterMovement();
+    if (MoveComp)
     {
         MoveComp->StopMovementImmediately();
     }
 
-    // ٣. گەڕاندنەوەی یاریزان بۆ شوێن و ئاڕاستەی کامێرای پێشوو
+    // ٣. دۆزینەوەی شوێنێکی سەلامەت و Teleport
     const FRotator YawOnlyRot(0.0f, TargetSnap.ControlRotation.Yaw, 0.0f);
-    HamaChar->TeleportTo(TargetSnap.Location, YawOnlyRot, false, false);
+    FVector SafeTargetLocation = TargetSnap.Location;
+    World->FindTeleportSpot(HamaChar, SafeTargetLocation, YawOnlyRot);
 
-    if (AController* PC = HamaChar->GetController())
+    if (HamaChar->TeleportTo(SafeTargetLocation, YawOnlyRot, false, false))
     {
-        PC->SetControlRotation(TargetSnap.ControlRotation);
-        PC->ClientSetRotation(TargetSnap.ControlRotation);
+        if (MoveComp)
+        {
+            MoveComp->bJustTeleported = true;
+        }
+
+        if (AController* PC = HamaChar->GetController())
+        {
+            PC->SetControlRotation(TargetSnap.ControlRotation);
+            PC->ClientSetRotation(TargetSnap.ControlRotation);
+        }
     }
 
-    // ٤. گەڕاندنەوەی خوێن (هەرگیز خوێنی یاریزان کەم ناکەینەوە ئەگەر لەو ماوەیەدا پڕ بووبێتەوە)
-    const float RestoredHealth = FMath::Max(HealthComp->CurrentHealth, TargetSnap.Health);
-    HealthComp->CurrentHealth = FMath::Clamp(RestoredHealth, 1.0f, HealthComp->MaxHealth);
-    MARK_PROPERTY_DIRTY_FROM_NAME(UHealthComponent, CurrentHealth, HealthComp);
+    // ٤. Stunکردنی زۆمبییەکان لە شوێنی گەڕانەوە
+    StunNearbyZombies(World, SafeTargetLocation);
 
-    // ئەگەر فەنکشنی نوێکردنەوەی UIـی خوێن لە UHealthComponent بە public دانراوە، لێرە بۆ هۆست (Listen Server) بانگی بکە:
-    // if (HamaChar->IsLocallyControlled()) { HealthComp->OnRep_CurrentHealth(); }
+    // ٥. گەڕاندنەوەی خوێن و پاراستنی کاتی لە دامیج
+    HealthComp->RestoreHealthFromRewind(TargetSnap.Health);
+    if (PostRewindInvulnerabilityDuration > 0.0f)
+    {
+        HealthComp->GrantInvulnerability(PostRewindInvulnerabilityDuration);
+    }
 
-    // ٥. گەڕاندنەوەی فیشەک ئەگەر هێشتا هەمان چەکی بەدەستەوە بێت
-    if (HamaChar->CurrentWeapon && TargetSnap.WeaponActor.Get() == HamaChar->CurrentWeapon)
+    // ٦. گەڕاندنەوەی فیشەک ئەگەر هێشتا هەمان چەکی بەدەستەوە بێت
+    if (IsValid(HamaChar->CurrentWeapon) && TargetSnap.WeaponActor.Get() == HamaChar->CurrentWeapon)
     {
         HamaChar->CurrentWeapon->RestoreAmmoFromRewind(TargetSnap.ClipAmmo, TargetSnap.ReserveAmmo);
     }
 
-    // ٦. خەرجکردنی شەحنی گەمەکە
+    // ٧. پاککردنەوەی تۆمارە کۆنەکان و خەرجکردنی شەحنی گەمەکە
+    Snapshots.Empty();
     GumComp->ConsumeEventTriggeredGum();
 }
 
-void UGobbleGumAction_ChronoRewind::KnockbackNearbyZombies(ACharacter* OwnerChar, const FVector& Origin)
+void UGobbleGumAction_ChronoRewind::StunNearbyZombies(UWorld* World, const FVector& Origin)
 {
-    UWorld* World = OwnerChar ? OwnerChar->GetWorld() : nullptr;
-    if (!World) return;
+    if (!World || StunRadius <= 0.0f || StunDuration <= 0.0f) return;
 
-    TArray<FOverlapResult> Overlaps;
-    FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(ChronoRewindBlast), false, OwnerChar);
+    UZombieDirectorSubsystem* Director = World->GetSubsystem<UZombieDirectorSubsystem>();
+    if (!Director) return;
 
-    if (!World->OverlapMultiByChannel(
-        Overlaps,
-        Origin,
-        FQuat::Identity,
-        ECC_Pawn,
-        FCollisionShape::MakeSphere(DepartureBlastRadius),
-        QueryParams))
-    {
-        return;
-    }
+    const float StunRadiusSq = FMath::Square(StunRadius);
 
-    TSet<AZombie*> AffectedZombies;
-    for (const FOverlapResult& Result : Overlaps)
-    {
-        if (AZombie* Zombie = Cast<AZombie>(Result.GetActor()))
-        {
-            AffectedZombies.Add(Zombie);
-        }
-    }
-
-    for (AZombie* Zombie : AffectedZombies)
+    // تێبینی: ئەگەر ناوی لیستی زۆمبییە زیندووەکان لە UZombieDirectorSubsystem جیاوازە، تەنیا ناوی GetActiveZombies() بگۆڕە
+    for (AZombie* Zombie : Director->GetActiveZombies())
     {
         if (!IsValid(Zombie)) continue;
 
-        FVector PushDir = (Zombie->GetActorLocation() - Origin).GetSafeNormal2D();
-        if (PushDir.IsNearlyZero())
+        if (FVector::DistSquared(Zombie->GetActorLocation(), Origin) <= StunRadiusSq)
         {
-            PushDir = OwnerChar->GetActorForwardVector();
+            Zombie->ApplyStun(StunDuration);
         }
-
-        Zombie->LaunchCharacter((PushDir * DepartureKnockback) + FVector(0.0f, 0.0f, 200.0f), true, true);
     }
 }
 

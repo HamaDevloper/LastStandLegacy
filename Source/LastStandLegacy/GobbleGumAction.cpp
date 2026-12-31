@@ -19,15 +19,18 @@ void UGobbleGumAction::DeactivateAction_Implementation(ACharacter* CharacterOwne
 
 void UGobbleGumAction::NotifyActionFinished(ACharacter* CharacterOwner)
 {
-    if (!bIsActive) return;
+    if (!bIsActive || !CharacterOwner || !CharacterOwner->HasAuthority()) return;
 
     DeactivateAction(CharacterOwner);
 
-    if (CharacterOwner)
+    UGobbleGumComponent* GumComp = GetTypedOuter<UGobbleGumComponent>();
+    if (!GumComp)
     {
-        if (UGobbleGumComponent* GumComp = CharacterOwner->FindComponentByClass<UGobbleGumComponent>())
-        {
-            GumComp->Server_OnActionEffectEnded(this);
-        }
+        GumComp = CharacterOwner->FindComponentByClass<UGobbleGumComponent>();
+    }
+
+    if (GumComp)
+    {
+        GumComp->Server_OnActionEffectEnded(this);
     }
 }

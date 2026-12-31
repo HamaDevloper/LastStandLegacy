@@ -25,8 +25,8 @@ struct FChronoSnapshot
 };
 
 /**
- * Chrono Rewind: شوێن، خوێن و فیشەکی یاریزان دەگەڕێنێتەوە بۆ ٤ چرکە پێش ئێستا
- * و زۆمبییەکانی شوێنی پێشووی پاڵ دەنێت.
+ * Chrono Rewind: شوێن، خوێن و فیشەکی یاریزان دەگەڕێنێتەوە بۆ ٤ چرکە پێش ئێستا،
+ * پاراستنی کاتی دەداتێ و زۆمبییە نزیکەکان لە شوێنی خۆیان Stun دەکات.
  */
 UCLASS(Blueprintable, meta = (DisplayName = "GobbleGum Action: Chrono Rewind"))
 class LASTSTANDLEGACY_API UGobbleGumAction_ChronoRewind : public UGobbleGumAction
@@ -40,25 +40,29 @@ public:
     virtual void DeactivateAction_Implementation(ACharacter* CharacterOwner) override;
     virtual void TriggerManualAction() override;
 
-    // ئەم فەنکشنە کاتێک یاریزان دوگمەی بەکارهێنانی گۆبڵگەم دادەگرێت لەسەر سێرڤەر بانگ دەکرێت
     UFUNCTION(BlueprintCallable, Category = "GobbleGum|ChronoRewind")
     void TriggerRewind();
 
 protected:
     // هەر چەند چرکە جارێک دۆخی یاریزان تۆمار بکرێت
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "GobbleGum|ChronoRewind", meta = (ClampMin = "0.25"))
-    float RecordInterval = 0.5;
+    float RecordInterval = 0.5f;
 
-    // ٥ خانە بە ماوەی ١ چرکە = گەڕانەوە بۆ ٤ چرکە پێش ئێستا
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "GobbleGum|ChronoRewind", meta = (ClampMin = "2", ClampMax = "10"))
-    int32 MaxSnapshots = 21;
+    // ٩ خانە بە ماوەی ٠.٥ چرکە = گەڕانەوە بۆ ٤ چرکە پێش ئێستا
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "GobbleGum|ChronoRewind", meta = (ClampMin = "2", ClampMax = "25"))
+    int32 MaxSnapshots = 9;
 
-    // بازنەی پاڵنانی زۆمبییەکان لەو شوێنەی جێی دەهێڵیت
+    // بازنەی Stunکردنی زۆمبییەکان لە شوێنی دەرچوون و شوێنی گەڕانەوە
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "GobbleGum|ChronoRewind", meta = (ClampMin = "50.0"))
-    float DepartureBlastRadius = 350.0f;
+    float StunRadius = 450.0f;
 
+    // ماوەی Stunکردنی زۆمبییەکان لە شوێنی خۆیاندا
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "GobbleGum|ChronoRewind", meta = (ClampMin = "0.2"))
+    float StunDuration = 1.5f;
+
+    // ماوەی پاراستنی یاریزان لە دامیج دوای تێلیپۆرت
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "GobbleGum|ChronoRewind", meta = (ClampMin = "0.0"))
-    float DepartureKnockback = 800.0f;
+    float PostRewindInvulnerabilityDuration = 1.5f;
 
 private:
     TWeakObjectPtr<ACharacter> CachedOwner;
@@ -70,5 +74,5 @@ private:
     FTimerHandle TimerHandle_Record;
 
     void RecordSnapshot();
-    void KnockbackNearbyZombies(ACharacter* OwnerChar, const FVector& Origin);
+    void StunNearbyZombies(UWorld* World, const FVector& Origin);
 };

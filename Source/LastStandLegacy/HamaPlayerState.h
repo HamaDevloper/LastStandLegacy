@@ -93,5 +93,7 @@ public:
 private:
     bool bIsLegacyKeeperArmed = false;
     bool bHasPendingLegacyLoadout = false;
+
+    UPROPERTY(Transient)
     TArray<TSubclassOf<ABaseWeapon>> SavedLegacyLoadout;
 };

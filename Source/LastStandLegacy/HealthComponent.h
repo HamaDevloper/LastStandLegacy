@@ -136,4 +136,7 @@ protected:
     float GetCurrentHealth() const { return CurrentHealth; }
 
     float InvulnerableEndTime = 0.0f;
+
+public:
+    void RestoreHealthFromRewind(float TargetHealth);
 };

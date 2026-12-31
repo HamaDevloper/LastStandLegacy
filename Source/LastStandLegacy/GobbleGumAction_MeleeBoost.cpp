@@ -11,7 +11,14 @@ void UGobbleGumAction_MeleeBoost::ActivateAction_Implementation(ACharacter* Char
 {
     if (!CharacterOwner || !CharacterOwner->HasAuthority() || bIsActive) return;
 
-    UGobbleGumComponent* GumComp = CharacterOwner->FindComponentByClass<UGobbleGumComponent>();
+    UWorld* World = CharacterOwner->GetWorld();
+    if (!World) return;
+
+    UGobbleGumComponent* GumComp = GetTypedOuter<UGobbleGumComponent>();
+    if (!GumComp)
+    {
+        GumComp = CharacterOwner->FindComponentByClass<UGobbleGumComponent>();
+    }
     if (!GumComp) return;
 
     Super::ActivateAction_Implementation(CharacterOwner);
@@ -22,8 +29,7 @@ void UGobbleGumAction_MeleeBoost::ActivateAction_Implementation(ACharacter* Char
     GumComp->ModifyMeleeInstaKillCount(1);
     bEffectApplied = true;
 
-    if (UWorld* World = CharacterOwner->GetWorld())
-    {
+   
         World->GetTimerManager().ClearTimer(TimerHandle_Duration);
         World->GetTimerManager().SetTimer(
             TimerHandle_Duration,
@@ -32,7 +38,6 @@ void UGobbleGumAction_MeleeBoost::ActivateAction_Implementation(ACharacter* Char
             Duration,
             false
         );
-    }
 }
 
 void UGobbleGumAction_MeleeBoost::OnDurationExpired()

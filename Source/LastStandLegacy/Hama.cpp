@@ -30,7 +30,6 @@
 #include "Kismet/GameplayStatics.h"
 #include "GobbleGumComponent.h"
 #include "TaskComponent.h"
-#include "Engine/StaticMeshActor.h"
 #include "DrawDebugHelpers.h"
 
 // -----------------------------------------------------------------------------
@@ -326,17 +325,19 @@ void AHama::PossessedBy(AController* NewController)
 
     OwnerController = Cast<AHamaPlayerController>(NewController);
 
-    StartCrossHairTimer();
+    if (IsLocallyControlled())
+    {
+        StartCrossHairTimer();
+    }
 
     if (HasAuthority() && !bIsDead)
     {
-        if (!IsValid(PrimaryWeapon) && !IsValid(SecondaryWeapon) && !IsValid(ThirdWeapon))
+        if (!TryRestoreLegacyKeeperWeapons())
         {
-            CreateDefaultWeapon();
-        }
-        else
-        {
-            TryRestoreLegacyKeeperWeapons();
+            if (!IsValid(PrimaryWeapon) && !IsValid(SecondaryWeapon) && !IsValid(ThirdWeapon))
+            {
+                CreateDefaultWeapon();
+            }
         }
     }
 }
@@ -2820,8 +2821,8 @@ void AHama::AimPressedSitck()
 void AHama::ReloadActionPressed()
 {
     if (!CurrentWeapon || !CurrentWeapon->ShouldReload()) return;
-    if (GetDeathMachine()) return;
-    if (IsDrinkingPerk()) return;
+    if (!SetCanInteract()) return;
+
     if (HamaComponent && HamaComponent->IsSprinting())
     {
         HamaComponent->StopSprinting();
@@ -3164,9 +3165,11 @@ void AHama::StopSprint()
 
 void AHama::ResetValuesAfterSprint()
 {
+    if (!IsLocallyControlled() || bIsDead) return;
+
     if (HamaComponent)
     {
-        if (HamaComponent->IsSlide() || HamaComponent->IsDiving())
+        if (HamaComponent->IsSlide() || HamaComponent->IsDiving() || HamaComponent->IsDowned())
         {
             return;
         }
@@ -3433,25 +3436,29 @@ void AHama::OnPlayerDowned()
 
 void AHama::HandleDownedStateClient(bool bDowned)
 {
-    if (bDowned)
+    if (!bDowned || bIsDead) return;
+
+    if (UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
+    {
+        AnimInstance->Montage_Stop(0.1f);
+    }
+
+    if (IsLocallyControlled())
     {
         if (IsSprinting())
         {
             StopSprint();
         }
 
-        if (UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
-        {
-            AnimInstance->Montage_Stop(0.1f);
-        }
+        FireActionReleased();
 
-        if (CurrentWeapon)
+        if (IsValid(CurrentWeapon))
         {
-            FireActionReleased();
             CurrentWeapon->ForceStopFire();
+
             if (CurrentWeapon->IsReloading())
             {
-                CurrentWeapon->CancelReload();
+                CurrentWeapon->StopReloadLocal();
             }
         }
     }

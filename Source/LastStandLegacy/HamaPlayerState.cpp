@@ -61,11 +61,16 @@ void AHamaPlayerState::OnRep_AssignedRole()
 
 void AHamaPlayerState::SetPoints(int32 NewPoints)
 {
-    if (HasAuthority())
-    {
-        Points = FMath::Clamp(NewPoints, 0, MaxPointToEarn);
-        MARK_PROPERTY_DIRTY_FROM_NAME(AHamaPlayerState, Points, this);
+    if (!HasAuthority()) return;
 
+    const int32 ClampedPoints = FMath::Clamp(NewPoints, 0, MaxPointToEarn);
+    if (Points == ClampedPoints) return;
+
+    Points = ClampedPoints;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AHamaPlayerState, Points, this);
+
+    if (GetNetMode() != NM_DedicatedServer)
+    {
         OnRep_Points();
     }
 }
@@ -88,8 +93,12 @@ void AHamaPlayerState::AddPoints(int32 Amount, bool bAffectedByMultiplier, bool 
 
     Points = FMath::Clamp(Points + FinalAmount, 0, MaxPointToEarn);
     MARK_PROPERTY_DIRTY_FROM_NAME(AHamaPlayerState, Points, this);
-    OnRep_Points();
-
+    
+    if (GetNetMode() != NM_DedicatedServer)
+    {
+        OnRep_Points();
+    }
+       
     if (bCanSharePoints && GumComp && GumComp->IsWealthSharinActive())
     {
         if (const AGameStateBase* GS = GetWorld() ? GetWorld()->GetGameState() : nullptr)
@@ -114,7 +123,10 @@ void AHamaPlayerState::RemovePoints(int32 Amount)
         Points = FMath::Max(0, Points - Amount);
         MARK_PROPERTY_DIRTY_FROM_NAME(AHamaPlayerState, Points, this);
         
-        OnRep_Points();
+        if (GetNetMode() != NM_DedicatedServer)
+        {
+            OnRep_Points();
+        }
     }
 }
 
@@ -124,8 +136,12 @@ void AHamaPlayerState::AddKills(int32 Amount)
     {
         Kills += Amount;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHamaPlayerState, Kills, this);
- 
-        OnRep_Kills();
+        
+        if (GetNetMode() != NM_DedicatedServer)
+        {
+            OnRep_Kills();
+        }
+      
     }
 }
 
@@ -136,7 +152,11 @@ void AHamaPlayerState::AddDowns(int32 Amount)
         Downes += Amount;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHamaPlayerState, Downes, this);
 
-        OnRep_Downed();
+        if (GetNetMode() != NM_DedicatedServer)
+        {
+            OnRep_Downed();
+        }
+       
     }
 }
 
@@ -147,7 +167,10 @@ void AHamaPlayerState::AddRevives(int32 Amount)
         Revives += Amount;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHamaPlayerState, Revives, this);
 
-        OnRep_Revived();
+        if (GetNetMode() != NM_DedicatedServer)
+        {
+            OnRep_Revived();
+        }
     }
 }
 
@@ -192,6 +215,7 @@ void AHamaPlayerState::SaveLoadoutForLegacyKeeper(const TArray<TSubclassOf<ABase
 
 TArray<TSubclassOf<ABaseWeapon>> AHamaPlayerState::ConsumePendingLegacyLoadout()
 {
+    if (!HasAuthority()) return {};
     TArray<TSubclassOf<ABaseWeapon>> Result = MoveTemp(SavedLegacyLoadout);
     SavedLegacyLoadout.Empty();
     bHasPendingLegacyLoadout = false;

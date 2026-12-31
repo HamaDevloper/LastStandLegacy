@@ -14,7 +14,7 @@
 UGobbleGumComponent::UGobbleGumComponent()
 {
 #if !UE_BUILD_SHIPPING
-        PrimaryComponentTick.bCanEverTick = false;
+        PrimaryComponentTick.bCanEverTick = true;
         PrimaryComponentTick.TickInterval = 0.1f;
 #else
         PrimaryComponentTick.bCanEverTick = false;
@@ -92,19 +92,23 @@ void UGobbleGumComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& 
 
 void UGobbleGumComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().ClearTimer(TimerHandle_EatGum);
+    }
+
     if (GetOwner() && GetOwner()->HasAuthority())
     {
+        UGobbleGumAction* ActionToStop = ActiveActionInstance;
+        ActiveActionInstance = nullptr;
+        CurrentActiveGum = nullptr;
+        PendingGumToEat = nullptr;
+        RemainingUses = 0;
+
         if (ActiveActionInstance)
         {
             ActiveActionInstance->DeactivateAction(Cast<ACharacter>(GetOwner()));
         }
-        ActiveActionInstance = nullptr;
-        PendingGumToEat = nullptr;
-    }
-
-    if (UWorld* World = GetWorld())
-    {
-        World->GetTimerManager().ClearTimer(TimerHandle_EatGum);
     }
 
     Super::EndPlay(EndPlayReason);
@@ -229,13 +233,20 @@ void UGobbleGumComponent::Server_SetCurrentGum(UGobbleGumData* NewGum)
     if (!GetOwner() || !GetOwner()->HasAuthority() || !NewGum) return;
 
     ACharacter* OwnerChar = Cast<ACharacter>(GetOwner());
+    if (!OwnerChar) return;
 
-    // کوژاندنەوەی کاریگەریی گەمی پێشوو ئەگەر هێشتا چالاک بوو
-    if (ActiveActionInstance)
-    {
-        ActiveActionInstance->DeactivateAction(OwnerChar);
-    }
+    UGobbleGumData* OldGum = CurrentActiveGum;
+    const uint8 OldUses = RemainingUses;
+
+    // سەرەتا پاککردنەوەی پۆینتەرەکان پێش DeactivateAction تا دووبارە OnRep و Consume ڕوونەدەن
+    UGobbleGumAction* OldAction = ActiveActionInstance;
     ActiveActionInstance = nullptr;
+    CurrentActiveGum = nullptr;
+
+    if (IsValid(OldAction) && OldAction->IsActionActive())
+    {
+        OldAction->DeactivateAction(OwnerChar);
+    }
 
     CurrentActiveGum = NewGum;
 
@@ -268,43 +279,57 @@ void UGobbleGumComponent::Server_SetCurrentGum(UGobbleGumData* NewGum)
         RemainingUses = FMath::Max<uint8>(1, FinalUses);
     }
 
-    MARK_PROPERTY_DIRTY_FROM_NAME(UGobbleGumComponent, CurrentActiveGum, this);
-    MARK_PROPERTY_DIRTY_FROM_NAME(UGobbleGumComponent, RemainingUses, this);
-
     if (NewGum->ActionLogic)
     {
         ActiveActionInstance = DuplicateObject<UGobbleGumAction>(NewGum->ActionLogic, this);
+    }
+    else
+    {
+        UE_LOG(LogTemp, Warning, TEXT("GobbleGum %s has no ActionLogic assigned!"), *NewGum->GetName());
     }
 
     if (NewGum->ActivationType == EGobbleGumActivationType::Immediate ||
         NewGum->ActivationType == EGobbleGumActivationType::RoundBased ||
         NewGum->ActivationType == EGobbleGumActivationType::EventTriggered)
     {
-        if (ActiveActionInstance && OwnerChar)
+        if (ActiveActionInstance)
         {
             ActiveActionInstance->ActivateAction(OwnerChar);
         }
 
-        // ئەگەر گەمەکە Immediate بوو و کاریگەرییەکەی یەکسەر کۆتایی هات (وەک Perkaholic)، لەسەر شاشە لایدەبەین
         if (NewGum->ActivationType == EGobbleGumActivationType::Immediate &&
             (!ActiveActionInstance || !ActiveActionInstance->IsActionActive()))
         {
             CurrentActiveGum = nullptr;
             ActiveActionInstance = nullptr;
-            MARK_PROPERTY_DIRTY_FROM_NAME(UGobbleGumComponent, CurrentActiveGum, this);
+            RemainingUses = 0;
         }
     }
 
-    if (OwnerChar && OwnerChar->IsLocallyControlled())
+    // Push-Model تەنیا کاتێک dirty دەکات کە ئەنجامی کۆتایی بە ڕاستی گۆڕابێت
+    const bool bGumChanged = (CurrentActiveGum != OldGum);
+    const bool bUsesChanged = (RemainingUses != OldUses);
+
+    if (bGumChanged)
     {
-        OnRep_CurrentActiveGum();
-        OnRep_RemainingUses();
+        MARK_PROPERTY_DIRTY_FROM_NAME(UGobbleGumComponent, CurrentActiveGum, this);
+    }
+    if (bUsesChanged)
+    {
+        MARK_PROPERTY_DIRTY_FROM_NAME(UGobbleGumComponent, RemainingUses, this);
+    }
+
+    if (OwnerChar->IsLocallyControlled())
+    {
+        if (bGumChanged) OnRep_CurrentActiveGum();
+        if (bUsesChanged) OnRep_RemainingUses();
     }
 }
 
 void UGobbleGumComponent::Server_OnActionEffectEnded(UGobbleGumAction* FinishedAction)
 {
     if (!GetOwner() || !GetOwner()->HasAuthority()) return;
+    if (!IsValid(FinishedAction)) return;
 
     if (FinishedAction == ActiveActionInstance && RemainingUses == 0)
     {
@@ -315,6 +340,14 @@ void UGobbleGumComponent::Server_OnActionEffectEnded(UGobbleGumAction* FinishedA
 void UGobbleGumComponent::Server_ClearCurrentGum()
 {
     if (!GetOwner() || !GetOwner()->HasAuthority()) return;
+
+    const bool bGumChanged = (CurrentActiveGum != nullptr);
+    const bool bUsesChanged = (RemainingUses != 0);
+
+    if (!IsValid(ActiveActionInstance) && !bGumChanged && !bUsesChanged)
+    {
+        return;
+    }
 
     ACharacter* OwnerChar = Cast<ACharacter>(GetOwner());
 
@@ -328,13 +361,19 @@ void UGobbleGumComponent::Server_ClearCurrentGum()
         ActionToStop->DeactivateAction(OwnerChar);
     }
 
-    MARK_PROPERTY_DIRTY_FROM_NAME(UGobbleGumComponent, CurrentActiveGum, this);
-    MARK_PROPERTY_DIRTY_FROM_NAME(UGobbleGumComponent, RemainingUses, this);
+    if (bGumChanged)
+    {
+        MARK_PROPERTY_DIRTY_FROM_NAME(UGobbleGumComponent, CurrentActiveGum, this);
+    }
+    if (bUsesChanged)
+    {
+        MARK_PROPERTY_DIRTY_FROM_NAME(UGobbleGumComponent, RemainingUses, this);
+    }
 
     if (OwnerChar && OwnerChar->IsLocallyControlled())
     {
-        OnRep_CurrentActiveGum();
-        OnRep_RemainingUses();
+        if (bGumChanged) OnRep_CurrentActiveGum();
+        if (bUsesChanged) OnRep_RemainingUses();
     }
 }
 
@@ -569,10 +608,24 @@ void UGobbleGumComponent::SetOverclockedCircuit(bool IsActive)
     MARK_PROPERTY_DIRTY_FROM_NAME(UGobbleGumComponent, bIsOverclockedCircuitActive, this);
 }
 
+void UGobbleGumComponent::SetPointsMultiplier(float NewMultiplier)
+{
+    if (!GetOwner() || !GetOwner()->HasAuthority()) return;
+    PointsMultiplier = FMath::Max(0.1f, NewMultiplier);
+}
+
 void UGobbleGumComponent::ModifyDeadEyeCount(int32 Delta)
 {
-    const int32 NewValue = FMath::Max(0, static_cast<int32>(DeadEyeCount) + Delta);
-    DeadEyeCount = static_cast<uint8>(NewValue);
+    if (!GetOwner() || !GetOwner()->HasAuthority()) return;
+
+    const int32 NewValue = FMath::Clamp(static_cast<int32>(DeadEyeCount) + Delta, 0, MAX_uint8);
+    const uint8 NewByte = static_cast<uint8>(NewValue);
+
+    if (DeadEyeCount != NewByte)
+    {
+        DeadEyeCount = NewByte;
+        MARK_PROPERTY_DIRTY_FROM_NAME(UGobbleGumComponent, DeadEyeCount, this);
+    }
 }
 
 void UGobbleGumComponent::ModifyStockOption(int32 Delta)

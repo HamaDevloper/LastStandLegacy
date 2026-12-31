@@ -12,12 +12,13 @@ void UGobbleGumAction_DeadEyePrecision::ActivateAction_Implementation(ACharacter
     if (!CharacterOwner || !CharacterOwner->HasAuthority()) return;
     if (bIsActive) return;
 
-    UWorld* World = GetWorld();
+    UWorld* World = CharacterOwner->GetWorld();
     UGobbleGumComponent* GumComp = CharacterOwner->FindComponentByClass<UGobbleGumComponent>();
-
     if (!World || !GumComp) return;
 
     Super::ActivateAction_Implementation(CharacterOwner);
+
+    CachedGumComp = GumComp;
     GumComp->ModifyDeadEyeCount(1);
 
     World->GetTimerManager().ClearTimer(DurationTimerHandle);

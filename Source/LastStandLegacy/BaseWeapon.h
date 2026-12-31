@@ -340,7 +340,7 @@ public:
     bool ShouldReload() const { return CurrentAmmo < MaxAmmoInClip || (IsAkimbo() && LeftCurrentAmmo < MaxAmmoInClip); }
     bool IsReloading() const { return bIsReloading; }
     bool HasAmmo() const;
-    void RestoreAmmoFromRewind(int32 TargetClipAmmo, int32 TargetReserveAmmo);
+    void RestoreAmmoFromRewind(int32 TargetClipAmmo, int32 TargetReserveAmmo, int32 TargetLeftClipAmmo = 0);
     int32 GetCurrentAmmo() const { return CurrentAmmo; }
     int32 GetReserveAmmo() const { return ReserveAmmo; }
     int32 GetMaxClipAmmo() const { return MaxAmmoInClip; }
@@ -356,9 +356,11 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Weapon")
     TSubclassOf<ABaseWeapon> CachedUpgradedClass;
 
+    void StopReloadLocal();
+
 private:
     bool bInitilize = false;
-
+   
 public:
     bool IsDataInitialized() const { return bInitilize; }
 

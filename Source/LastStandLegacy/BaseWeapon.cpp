@@ -1269,7 +1269,7 @@ void ABaseWeapon::Reload()
 
 void ABaseWeapon::ServerReload_Implementation()
 {
-    if (!OwnerCharacter || OwnerCharacter->bIsDead) return;
+    if (!OwnerCharacter || !OwnerCharacter->SetCanInteract()) return;
     if (!IsEquipped() || bIsReloading || ReserveAmmo <= 0) return;
 
     const bool bBothClipsFull = (CurrentAmmo >= MaxAmmoInClip && (!IsAkimbo() || LeftCurrentAmmo >= MaxAmmoInClip));
@@ -1355,33 +1355,58 @@ void ABaseWeapon::Server_ReloadComplete()
     }
 }
 
+void ABaseWeapon::StopReloadLocal()
+{
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().ClearTimer(ReloadTimerHandle);
+    }
+
+    bIsReloading = false;
+
+    if (GetNetMode() != NM_DedicatedServer && OwnerCharacter)
+    {
+        if (USkeletalMeshComponent* MeshComp = OwnerCharacter->GetMesh())
+        {
+            if (UAnimInstance* AnimInst = MeshComp->GetAnimInstance())
+            {
+                if (UAnimMontage* ReloadMontage = GetReloadMontage())
+                {
+                    AnimInst->Montage_Stop(0.2f, ReloadMontage);
+                }
+            }
+        }
+    }
+}
+
 void ABaseWeapon::CancelReload()
 {
-    GetWorldTimerManager().ClearTimer(ReloadTimerHandle);
-    bIsReloading = false;
+    UWorld* World = GetWorld();
+    const bool bTimerActive = World && World->GetTimerManager().IsTimerActive(ReloadTimerHandle);
+    if (!bIsReloading && !bTimerActive)
+    {
+        return;
+    }
+
+    StopReloadLocal();
 
     if (HasAuthority())
     {
         MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, bIsReloading, this);
     }
 
-    if (OwnerCharacter)
+    if (!OwnerCharacter) return;
+
+    if (OwnerCharacter->IsLocallyControlled() && !HasAuthority())
     {
-        USkeletalMeshComponent* MeshComp = OwnerCharacter->GetMesh();
-        UAnimMontage* ReloadMontage = GetReloadMontage();
+        Server_CancelReload();
+    }
+    else if (HasAuthority() && !OwnerCharacter->IsLocallyControlled())
+    {
+        Client_CancelReload();
 
-        if (MeshComp && MeshComp->GetAnimInstance() && ReloadMontage)
+        if (GetNetMode() != NM_DedicatedServer)
         {
-            MeshComp->GetAnimInstance()->Montage_Stop(0.2f, ReloadMontage);
-        }
-
-        if (OwnerCharacter->IsLocallyControlled() && !HasAuthority())
-        {
-            Server_CancelReload();
-        }
-        else if (HasAuthority() && !OwnerCharacter->IsLocallyControlled())
-        {
-            Client_CancelReload();
             OnRep_Reload();
         }
     }
@@ -1389,50 +1414,41 @@ void ABaseWeapon::CancelReload()
 
 void ABaseWeapon::Client_CancelReload_Implementation()
 {
-    GetWorldTimerManager().ClearTimer(ReloadTimerHandle);
-    bIsReloading = false;
-
-    if (OwnerCharacter)
-    {
-        USkeletalMeshComponent* MeshComp = OwnerCharacter->GetMesh();
-        UAnimMontage* ReloadMontage = GetReloadMontage();
-
-        if (MeshComp && MeshComp->GetAnimInstance() && ReloadMontage)
-        {
-            MeshComp->GetAnimInstance()->Montage_Stop(0.2f, ReloadMontage);
-        }
-    }
+    StopReloadLocal();
 }
 
 void ABaseWeapon::Server_CancelReload_Implementation()
 {
-    bIsReloading = false;
+    UWorld* World = GetWorld();
+    const bool bTimerActive = World && World->GetTimerManager().IsTimerActive(ReloadTimerHandle);
+    if (!bIsReloading && !bTimerActive)
+    {
+        return;
+    }
+
+    StopReloadLocal();
     MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, bIsReloading, this);
 
-    GetWorldTimerManager().ClearTimer(ReloadTimerHandle);
-
-    if (OwnerCharacter && !OwnerCharacter->IsLocallyControlled())
+    if (OwnerCharacter && !OwnerCharacter->IsLocallyControlled() && GetNetMode() != NM_DedicatedServer)
     {
         OnRep_Reload();
-
-        USkeletalMeshComponent* MeshComp = OwnerCharacter->GetMesh();
-        UAnimMontage* ReloadMontage = GetReloadMontage();
-
-        if (MeshComp && MeshComp->GetAnimInstance() && ReloadMontage)
-        {
-            MeshComp->GetAnimInstance()->Montage_Stop(0.2f, ReloadMontage);
-        }
     }
 }
 
-void ABaseWeapon::RestoreAmmoFromRewind(int32 TargetClipAmmo, int32 TargetReserveAmmo)
+void ABaseWeapon::RestoreAmmoFromRewind(int32 TargetClipAmmo, int32 TargetReserveAmmo, int32 TargetLeftClipAmmo)
 {
     if (!HasAuthority()) return;
 
     const int32 NewClipAmmo = FMath::Clamp(FMath::Max(CurrentAmmo, TargetClipAmmo), 0, MaxAmmoInClip);
     const int32 NewReserveAmmo = FMath::Clamp(FMath::Max(ReserveAmmo, TargetReserveAmmo), 0, CurrentWeaponData.MaxReserveAmmo);
 
-    if (bIsReloading && NewClipAmmo >= MaxAmmoInClip)
+    const bool bWeaponIsAkimbo = IsAkimbo();
+    const int32 NewLeftClipAmmo = bWeaponIsAkimbo
+        ? FMath::Clamp(FMath::Max(LeftCurrentAmmo, TargetLeftClipAmmo), 0, MaxAmmoInClip)
+        : LeftCurrentAmmo;
+
+    const bool bClipIncreased = (NewClipAmmo > CurrentAmmo) || (bWeaponIsAkimbo && NewLeftClipAmmo > LeftCurrentAmmo);
+    if (bIsReloading && (NewClipAmmo >= MaxAmmoInClip || bClipIncreased))
     {
         CancelReload();
     }
@@ -1443,6 +1459,13 @@ void ABaseWeapon::RestoreAmmoFromRewind(int32 TargetClipAmmo, int32 TargetReserv
     {
         CurrentAmmo = NewClipAmmo;
         MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, CurrentAmmo, this);
+        bChanged = true;
+    }
+
+    if (bWeaponIsAkimbo && LeftCurrentAmmo != NewLeftClipAmmo)
+    {
+        LeftCurrentAmmo = NewLeftClipAmmo;
+        MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, LeftCurrentAmmo, this);
         bChanged = true;
     }
 
