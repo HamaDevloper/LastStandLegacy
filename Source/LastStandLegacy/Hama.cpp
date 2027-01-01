@@ -882,30 +882,71 @@ bool AHama::TryRestoreLegacyKeeperWeapons()
     ABaseWeapon* OldWeapon = CurrentWeapon;
     TArray<ABaseWeapon*, TInlineAllocator<3>> OldSlots = { PrimaryWeapon, SecondaryWeapon, ThirdWeapon };
 
-    PrimaryWeapon = nullptr;
-    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PrimaryWeapon, this);
-    SecondaryWeapon = nullptr;
-    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, SecondaryWeapon, this);
-    ThirdWeapon = nullptr;
-    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ThirdWeapon, this);
+    ABaseWeapon* DeathMachineToDestroy = nullptr;
+    const bool bHadDeathMachine = bIsDeathMachineActive || bIsEndingDeathMachine || ActiveDeathMachine != nullptr || PreDeathMachineWeapon != nullptr;
+    if (bHadDeathMachine)
+    {
+        if (UWorld* World = GetWorld())
+        {
+            World->GetTimerManager().ClearTimer(DeathMachineTimerHandle);
+        }
 
-    CurrentWeapon = nullptr;
-    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
+        DeathMachineToDestroy = ActiveDeathMachine;
+        ActiveDeathMachine = nullptr;
+        // ئەگەر ActiveDeathMachine بە Push Model ڕێپلیکەیتکراوە، MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ActiveDeathMachine, this); زیاد بکە
+
+        bIsDeathMachineActive = false;
+        bIsEndingDeathMachine = false;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
+
+        PreDeathMachineWeapon = nullptr;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PreDeathMachineWeapon, this);
+    }
+
+    if (PrimaryWeapon != nullptr)
+    {
+        PrimaryWeapon = nullptr;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PrimaryWeapon, this);
+    }
+    if (SecondaryWeapon != nullptr)
+    {
+        SecondaryWeapon = nullptr;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, SecondaryWeapon, this);
+    }
+    if (ThirdWeapon != nullptr)
+    {
+        ThirdWeapon = nullptr;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ThirdWeapon, this);
+    }
+
+    if (CurrentWeapon != nullptr)
+    {
+        CurrentWeapon = nullptr;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
+    }
     OnRep_CurrentWeapon(OldWeapon);
 
     for (ABaseWeapon* OldSlotWeapon : OldSlots)
     {
-        if (IsValid(OldSlotWeapon))
+        if (IsValid(OldSlotWeapon) && OldSlotWeapon != DownedWeaponInstance)
         {
             OldSlotWeapon->OnAmmoChanged.Unbind();
             OldSlotWeapon->OnWeaponDataInitialized.RemoveAll(this);
             OldSlotWeapon->ForceStopFire();
-            if (OldSlotWeapon->IsReloading())
-            {
-                OldSlotWeapon->CancelReload();
-            }
+            OldSlotWeapon->CancelReload();
             OldSlotWeapon->Destroy();
         }
+    }
+
+    if (IsValid(DeathMachineToDestroy)
+        && DeathMachineToDestroy != DownedWeaponInstance
+        && !OldSlots.Contains(DeathMachineToDestroy))
+    {
+        DeathMachineToDestroy->OnAmmoChanged.Unbind();
+        DeathMachineToDestroy->OnWeaponDataInitialized.RemoveAll(this);
+        DeathMachineToDestroy->ForceStopFire();
+        DeathMachineToDestroy->CancelReload();
+        DeathMachineToDestroy->Destroy();
     }
 
     int32 RestoredCount = 0;
@@ -980,6 +1021,7 @@ void AHama::ForceCancelSwapOnServer(bool bIncludeOwner, bool bAllowClearDMEndTim
     if (UWorld* World = GetWorld())
     {
         World->GetTimerManager().ClearTimer(PendingSwapCompleteTimerHandle);
+        World->GetTimerManager().ClearTimer(DeferredStopSwapTimerHandle);
 
         if (bMustProtectDMEnd)
         {
@@ -1003,6 +1045,8 @@ void AHama::ForceCancelSwapOnServer(bool bIncludeOwner, bool bAllowClearDMEndTim
 
     if (bIncludeOwner && IsLocallyControlled())
     {
+        const bool bHadPendingSwap = (PendingWeaponForSwap != nullptr);
+
         if (IsValid(PendingWeaponForSwap) && PendingWeaponForSwap != CurrentWeapon)
         {
             PendingWeaponForSwap->SetActorHiddenInGame(true);
@@ -1011,9 +1055,16 @@ void AHama::ForceCancelSwapOnServer(bool bIncludeOwner, bool bAllowClearDMEndTim
                 PendingWeaponForSwap->LeftWeaponMesh->SetHiddenInGame(true);
             }
         }
+
         PendingWeaponForSwap = nullptr;
         bPendingPostSwapActions = false;
         ExpectedPostSwapWeapon.Reset();
+
+        if (bHadPendingSwap && IsValid(CurrentWeapon))
+        {
+            AttachWeaponToMesh(CurrentWeapon);
+            UpdateWeaponVisibility();
+        }
     }
 
     if (UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
@@ -1044,45 +1095,6 @@ float AHama::GetMinSwapNotifyDuration() const
     return FMath::Max(0.05f, (FullDuration * NormalizedThreshold) - 0.08f);
 }
 
-void AHama::RejectSwapRequest(bool bCancelActiveServerSwap)
-{
-    if (!HasAuthority()) return;
-
-    // ئەگەر DM کاتەکەی تەواو بووە، ڕێگە بە هیچ ڕەتکردنەوەیەک مەدە بیکوژێنێتەوە تا SwapFailSafeHandle لایبدات
-    if (bIsEndingDeathMachine && bIsDeathMachineActive)
-    {
-        return;
-    }
-
-    UWorld* World = GetWorld();
-    const double Now = World ? World->GetTimeSeconds() : 0.0;
-
-    if (bCancelActiveServerSwap && IsValid(ServerPendingWeapon))
-    {
-        ServerPendingWeapon = nullptr;
-        ServerPendingSwapStartTime = 0.0;
-
-        if (World)
-        {
-            World->GetTimerManager().ClearTimer(PendingSwapCompleteTimerHandle);
-        }
-
-        // Throttling بۆ ڕێگری لە هێرشی Multicast DoS بۆ ٨ یاریزان
-        if (Now - LastMulticastStopTime >= 0.12)
-        {
-            LastMulticastStopTime = Now;
-            Multicast_StopSwapMontage(false);
-        }
-    }
-
-    // Throttling بۆ Reliable Client RPC
-    if (Now - LastServerRollbackSentTime >= 0.08)
-    {
-        LastServerRollbackSentTime = Now;
-        Client_RollbackSwap(CurrentWeapon);
-    }
-}
-
 void AHama::GiveWeapon(TSubclassOf<ABaseWeapon> WeaponClassToGive)
 {
     if (!HasAuthority() || !WeaponClassToGive || bIsDead || IsDowned()) return;
@@ -1103,14 +1115,20 @@ void AHama::GiveWeapon(TSubclassOf<ABaseWeapon> WeaponClassToGive)
     ABaseWeapon* OldWeapon = CurrentWeapon;
     const bool bWasDeathMachine = bIsDeathMachineActive || (IsValid(ActiveDeathMachine) && OldWeapon == ActiveDeathMachine);
 
-    // ئەگەر چەکی بەدەست DeathMachine بوو، پێش گۆڕینی سلۆتەکان دۆخی DeathMachine پاک دەکەینەوە
     ABaseWeapon* SlotReferenceWeapon = OldWeapon;
+    ABaseWeapon* DeathMachineToDestroy = nullptr;
+
     if (bWasDeathMachine)
     {
         World->GetTimerManager().ClearTimer(DeathMachineTimerHandle);
-        SlotReferenceWeapon = IsValid(PreDeathMachineWeapon) ? PreDeathMachineWeapon : PrimaryWeapon;
+        DeathMachineToDestroy = ActiveDeathMachine;
+        SlotReferenceWeapon = (IsValid(PreDeathMachineWeapon) && PreDeathMachineWeapon != DeathMachineToDestroy)
+            ? PreDeathMachineWeapon.Get()
+            : PrimaryWeapon.Get();
 
         ActiveDeathMachine = nullptr;
+        // ئەگەر ActiveDeathMachine بە Push Model ڕێپلیکەیتکراوە، MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ActiveDeathMachine, this); زیاد بکە
+
         bIsDeathMachineActive = false;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
 
@@ -1166,30 +1184,43 @@ void AHama::GiveWeapon(TSubclassOf<ABaseWeapon> WeaponClassToGive)
     if (IsValid(OldWeapon) && OldWeapon != SpawnedWeapon)
     {
         OldWeapon->ForceStopFire();
-        if (OldWeapon->IsReloading()) OldWeapon->CancelReload();
+        OldWeapon->CancelReload();
         OldWeapon->SetActorHiddenInGame(true);
         OldWeapon->SetActorEnableCollision(false);
-        OldWeapon->SetWeaponNetActive(false);
     }
 
     CurrentWeapon = SpawnedWeapon;
     MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
 
-    CurrentWeapon->SetWeaponNetActive(true);
+    // EquipWeapon خۆی SetWeaponNetActive(true) بانگ دەکات
     CurrentWeapon->EquipWeapon(this);
 
     OnRep_CurrentWeapon(OldWeapon);
 
+    // تەنها ئەگەر OldWeapon لە سلۆتدا بمێنێتەوە دەیکەینە Dormant
+    if (IsValid(OldWeapon) && OldWeapon != SpawnedWeapon && OldWeapon != WeaponToDestroy && OldWeapon != DeathMachineToDestroy)
+    {
+        OldWeapon->SetWeaponNetActive(false);
+        OldWeapon->FlushNetDormancy();
+    }
+
     if (IsValid(WeaponToDestroy) && WeaponToDestroy != SpawnedWeapon)
     {
         WeaponToDestroy->ForceStopFire();
-        if (WeaponToDestroy->IsReloading()) WeaponToDestroy->CancelReload();
+        WeaponToDestroy->CancelReload();
         WeaponToDestroy->Destroy();
     }
 
-    if (bWasDeathMachine && IsValid(OldWeapon) && OldWeapon != WeaponToDestroy && OldWeapon != SpawnedWeapon)
+    if (IsValid(DeathMachineToDestroy)
+        && DeathMachineToDestroy != WeaponToDestroy
+        && DeathMachineToDestroy != SpawnedWeapon
+        && DeathMachineToDestroy != PrimaryWeapon
+        && DeathMachineToDestroy != SecondaryWeapon
+        && DeathMachineToDestroy != ThirdWeapon)
     {
-        OldWeapon->Destroy();
+        DeathMachineToDestroy->ForceStopFire();
+        DeathMachineToDestroy->CancelReload();
+        DeathMachineToDestroy->Destroy();
     }
 }
 
@@ -1204,6 +1235,7 @@ void AHama::RemoveCurrentWeapon()
     ABaseWeapon* WeaponToDestroy = CurrentWeapon;
     const bool bWasDeathMachine = bIsDeathMachineActive || (IsValid(ActiveDeathMachine) && WeaponToDestroy == ActiveDeathMachine);
 
+    ABaseWeapon* DeathMachineToDestroy = nullptr;
     ABaseWeapon* NextWeapon = nullptr;
 
     if (bWasDeathMachine)
@@ -1213,9 +1245,14 @@ void AHama::RemoveCurrentWeapon()
             World->GetTimerManager().ClearTimer(DeathMachineTimerHandle);
         }
 
-        NextWeapon = IsValid(PreDeathMachineWeapon) ? PreDeathMachineWeapon.Get() : GetBestAvailableWeapon();
+        DeathMachineToDestroy = ActiveDeathMachine;
+        NextWeapon = (IsValid(PreDeathMachineWeapon) && PreDeathMachineWeapon != DeathMachineToDestroy)
+            ? PreDeathMachineWeapon.Get()
+            : GetBestAvailableWeapon();
 
         ActiveDeathMachine = nullptr;
+        // ئەگەر ActiveDeathMachine بە Push Model ڕێپلیکەیتکراوە، MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ActiveDeathMachine, this); زیاد بکە
+
         bIsDeathMachineActive = false;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
 
@@ -1250,15 +1287,38 @@ void AHama::RemoveCurrentWeapon()
 
     if (IsValid(CurrentWeapon))
     {
-        CurrentWeapon->SetWeaponNetActive(true);
         CurrentWeapon->EquipWeapon(this);
     }
 
     OnRep_CurrentWeapon(WeaponToDestroy);
 
-    if (IsValid(WeaponToDestroy) && WeaponToDestroy != CurrentWeapon)
+    if (IsValid(WeaponToDestroy) && WeaponToDestroy != CurrentWeapon && WeaponToDestroy != DeathMachineToDestroy)
     {
-        WeaponToDestroy->Destroy();
+        if (bWasDeathMachine)
+        {
+            // ئەگەر لە ڕیس کۆندیشندا WeaponToDestroy جیاواز بوو لە DeathMachine، نایسڕینەوە و تەنها دەیخەوێنین
+            WeaponToDestroy->SetActorHiddenInGame(true);
+            WeaponToDestroy->SetActorEnableCollision(false);
+            WeaponToDestroy->SetWeaponNetActive(false);
+            WeaponToDestroy->FlushNetDormancy();
+        }
+        else
+        {
+            WeaponToDestroy->ForceStopFire();
+            WeaponToDestroy->CancelReload();
+            WeaponToDestroy->Destroy();
+        }
+    }
+
+    if (IsValid(DeathMachineToDestroy)
+        && DeathMachineToDestroy != CurrentWeapon
+        && DeathMachineToDestroy != PrimaryWeapon
+        && DeathMachineToDestroy != SecondaryWeapon
+        && DeathMachineToDestroy != ThirdWeapon)
+    {
+        DeathMachineToDestroy->ForceStopFire();
+        DeathMachineToDestroy->CancelReload();
+        DeathMachineToDestroy->Destroy();
     }
 }
 
@@ -1648,8 +1708,10 @@ void AHama::SwapWeapon(ABaseWeapon* TargetWeapon)
     PendingSwapStartTime = World->GetTimeSeconds();
 
     CurrentWeapon->ForceStopFire();
-    if (CurrentWeapon->IsReloading()) CurrentWeapon->CancelReload();
+    CurrentWeapon->CancelReload();
     if (IsSprinting()) StopSprint();
+
+    const bool bWasChainedSwap = (PendingWeaponForSwap != nullptr && PendingWeaponForSwap != CurrentWeapon);
 
     if (IsValid(PendingWeaponForSwap) && PendingWeaponForSwap != CurrentWeapon)
     {
@@ -1658,6 +1720,15 @@ void AHama::SwapWeapon(ABaseWeapon* TargetWeapon)
         {
             PendingWeaponForSwap->LeftWeaponMesh->SetHiddenInGame(true);
         }
+    }
+
+    if (bWasChainedSwap)
+    {
+        if (CurrentWeapon->IsHidden() && !ShouldHideCurrentWeapon())
+        {
+            AttachWeaponToMesh(CurrentWeapon);
+        }
+        UpdateWeaponVisibility();
     }
 
     PendingWeaponForSwap = NextWeapon;
@@ -1688,10 +1759,9 @@ void AHama::Server_SwapWeapon_Implementation(ABaseWeapon* NewWeapon)
     if (!World) return;
 
     const double Now = World->GetTimeSeconds();
-    if (Now - LastServerSwapRequestTime < 0.03)
+    if (LastServerSwapRequestTime >= 0.0 && (Now - LastServerSwapRequestTime < 0.03))
     {
-        // کێشەی Jitter و Spam: چەکی نا-سەرپەسەندکراو ڕەت دەکەینەوە بەبێ Multicast DoS
-        RejectSwapRequest(true);
+        // تەنها داواکارییە دووبارە/جیتەرەکە پشتگوێ دەخەین تا Swapـە قبووڵکراوەکەی پێشتر تێکنەچێت
         return;
     }
     LastServerSwapRequestTime = Now;
@@ -1704,7 +1774,6 @@ void AHama::Server_SwapWeapon_Implementation(ABaseWeapon* NewWeapon)
 
     if (bIsDeathMachineActive)
     {
-        // ڕێگەدان بە یاریزان بۆ وازهێنان لە Death Machine بە دەستی خۆی (بەڵام تەنها بۆ چەکێکی ڕاستەقینەی خۆی!)
         const bool bIsOwnedSlot = (NewWeapon == PrimaryWeapon || NewWeapon == SecondaryWeapon || NewWeapon == ThirdWeapon);
         const bool bIsPreDM = IsValid(PreDeathMachineWeapon) && NewWeapon == PreDeathMachineWeapon;
         if (!bIsOwnedSlot && !bIsPreDM)
@@ -1723,15 +1792,77 @@ void AHama::Server_SwapWeapon_Implementation(ABaseWeapon* NewWeapon)
     }
 
     World->GetTimerManager().ClearTimer(PendingSwapCompleteTimerHandle);
+    World->GetTimerManager().ClearTimer(DeferredStopSwapTimerHandle);
 
     ServerPendingWeapon = NewWeapon;
     ServerPendingSwapStartTime = Now;
-    // تەنها دوای پەسەندکردنی Swapی نوێ، Rate Limitی Cancel دەکرێتەوە تا YY-Cancelی خێرا بلۆک نەبێت
-    LastServerCancelSwapTime = 0.0;
+    // بەهای -1.0 تا YY-Cancelی خێرا تەنانەت لە سەرەتای یاریشدا (Now < 0.03s) بلۆک نەبێت
+    LastServerCancelSwapTime = -1.0;
 
     if (IsSprinting()) StopSprint();
 
     Multicast_PlaySwapMontage(GetSwapPlayRate());
+}
+
+void AHama::RejectSwapRequest(bool bCancelActiveServerSwap)
+{
+    if (!HasAuthority()) return;
+
+    // ئەگەر DM کاتەکەی تەواو بووە، ڕێگە بە هیچ ڕەتکردنەوەیەک مەدە بیکوژێنێتەوە تا SwapFailSafeHandle لایبدات
+    if (bIsEndingDeathMachine && bIsDeathMachineActive)
+    {
+        return;
+    }
+
+    UWorld* World = GetWorld();
+    const double Now = World ? World->GetTimeSeconds() : 0.0;
+
+    if (bCancelActiveServerSwap && IsValid(ServerPendingWeapon))
+    {
+        ServerPendingWeapon = nullptr;
+        ServerPendingSwapStartTime = 0.0;
+
+        if (World)
+        {
+            World->GetTimerManager().ClearTimer(PendingSwapCompleteTimerHandle);
+        }
+
+        // Throttling بۆ ڕێگری لە هێرشی Multicast DoS + تایمەری دواخراو تا Proxies قفڵ نەمێننەوە
+        if (LastMulticastStopTime < 0.0 || (Now - LastMulticastStopTime >= 0.12))
+        {
+            LastMulticastStopTime = Now;
+            if (World)
+            {
+                World->GetTimerManager().ClearTimer(DeferredStopSwapTimerHandle);
+            }
+            Multicast_StopSwapMontage(false);
+        }
+        else if (World && !World->GetTimerManager().IsTimerActive(DeferredStopSwapTimerHandle))
+        {
+            const float Remaining = FMath::Max(0.01f, static_cast<float>(0.12 - (Now - LastMulticastStopTime)));
+            World->GetTimerManager().SetTimer(
+                DeferredStopSwapTimerHandle,
+                FTimerDelegate::CreateWeakLambda(this, [this]()
+                    {
+                        if (!HasAuthority() || IsValid(ServerPendingWeapon)) return;
+                        if (UWorld* TimerWorld = GetWorld())
+                        {
+                            LastMulticastStopTime = TimerWorld->GetTimeSeconds();
+                        }
+                        Multicast_StopSwapMontage(false);
+                    }),
+                Remaining,
+                false
+            );
+        }
+    }
+
+    // Throttling بۆ Reliable Client RPC
+    if (LastServerRollbackSentTime < 0.0 || (Now - LastServerRollbackSentTime >= 0.08))
+    {
+        LastServerRollbackSentTime = Now;
+        Client_RollbackSwap(CurrentWeapon);
+    }
 }
 
 void AHama::Server_CancelSwap_Implementation()
@@ -1845,12 +1976,7 @@ void AHama::CompleteWeaponSwap()
     ABaseWeapon* OldWeapon = CurrentWeapon;
     const bool bWasDeathMachine = bIsDeathMachineActive || (IsValid(OldWeapon) && OldWeapon == ActiveDeathMachine);
 
-    if (IsValid(OldWeapon) && OldWeapon != NewWeapon)
-    {
-        OldWeapon->ForceStopFire();
-        if (OldWeapon->IsReloading()) OldWeapon->CancelReload();
-    }
-
+    ABaseWeapon* DeathMachineToDestroy = nullptr;
     if (bWasDeathMachine)
     {
         if (UWorld* World = GetWorld())
@@ -1858,34 +1984,51 @@ void AHama::CompleteWeaponSwap()
             World->GetTimerManager().ClearTimer(DeathMachineTimerHandle);
         }
 
+        DeathMachineToDestroy = ActiveDeathMachine;
+        ActiveDeathMachine = nullptr;
+        // ئەگەر ActiveDeathMachine بە Push Model ڕێپلیکەیتکراوە، MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ActiveDeathMachine, this); زیاد بکە
+
         bIsDeathMachineActive = false;
         bIsEndingDeathMachine = false;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
 
-        ActiveDeathMachine = nullptr;
-
         PreDeathMachineWeapon = nullptr;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PreDeathMachineWeapon, this);
     }
-    else if (IsValid(OldWeapon) && OldWeapon != NewWeapon)
+
+    if (IsValid(OldWeapon) && OldWeapon != NewWeapon)
     {
-        OldWeapon->SetActorHiddenInGame(true);
-        OldWeapon->SetActorEnableCollision(false);
-        OldWeapon->SetWeaponNetActive(false);
+        OldWeapon->ForceStopFire();
+        OldWeapon->CancelReload();
+        if (OldWeapon != DeathMachineToDestroy)
+        {
+            OldWeapon->SetActorHiddenInGame(true);
+            OldWeapon->SetActorEnableCollision(false);
+        }
     }
 
     CurrentWeapon = NewWeapon;
     MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
 
-    CurrentWeapon->SetWeaponNetActive(true);
     CurrentWeapon->EquipWeapon(this);
 
-    // پیشاندان و بەستنەوە و پاککردنەوە هەمووی لێرە بەپێی دۆخ دەکرێت
     OnRep_CurrentWeapon(OldWeapon);
 
-    if (bWasDeathMachine && IsValid(OldWeapon) && OldWeapon != CurrentWeapon)
+    if (IsValid(OldWeapon) && OldWeapon != NewWeapon && OldWeapon != DeathMachineToDestroy)
     {
-        OldWeapon->Destroy();
+        OldWeapon->SetWeaponNetActive(false);
+        OldWeapon->FlushNetDormancy();
+    }
+
+    if (IsValid(DeathMachineToDestroy)
+        && DeathMachineToDestroy != CurrentWeapon
+        && DeathMachineToDestroy != PrimaryWeapon
+        && DeathMachineToDestroy != SecondaryWeapon
+        && DeathMachineToDestroy != ThirdWeapon)
+    {
+        DeathMachineToDestroy->ForceStopFire();
+        DeathMachineToDestroy->CancelReload();
+        DeathMachineToDestroy->Destroy();
     }
 }
 
@@ -1976,26 +2119,25 @@ void AHama::Multicast_StopSwapMontage_Implementation(bool bIncludeOwner)
 
     if (bIncludeOwner && IsLocallyControlled())
     {
+        const bool bHadPendingSwap = (PendingWeaponForSwap != nullptr);
         bPendingPostSwapActions = false;
         ExpectedPostSwapWeapon.Reset();
 
-        if (IsValid(PendingWeaponForSwap))
+        if (IsValid(PendingWeaponForSwap) && PendingWeaponForSwap != CurrentWeapon)
         {
-            if (PendingWeaponForSwap != CurrentWeapon)
+            PendingWeaponForSwap->SetActorHiddenInGame(true);
+            if (PendingWeaponForSwap->LeftWeaponMesh)
             {
-                PendingWeaponForSwap->SetActorHiddenInGame(true);
-                if (PendingWeaponForSwap->LeftWeaponMesh)
-                {
-                    PendingWeaponForSwap->LeftWeaponMesh->SetHiddenInGame(true);
-                }
+                PendingWeaponForSwap->LeftWeaponMesh->SetHiddenInGame(true);
             }
-            PendingWeaponForSwap = nullptr;
+        }
 
-            if (IsValid(CurrentWeapon))
-            {
-                AttachWeaponToMesh(CurrentWeapon);
-                UpdateWeaponVisibility();
-            }
+        PendingWeaponForSwap = nullptr;
+
+        if (bHadPendingSwap && IsValid(CurrentWeapon))
+        {
+            AttachWeaponToMesh(CurrentWeapon);
+            UpdateWeaponVisibility();
         }
     }
 
@@ -2140,8 +2282,12 @@ void AHama::RemoveDeathMachine()
     const bool bPlayerIncapacitated = bIsDead || IsDowned() || (HamaComponent && HamaComponent->IsDowned());
     if (bPlayerIncapacitated)
     {
+        ForceCancelSwapOnServer(true, true);
+        World->GetTimerManager().ClearTimer(DeathMachineTimerHandle);
+
         ABaseWeapon* OldDeathMachine = ActiveDeathMachine;
         ActiveDeathMachine = nullptr;
+        // ئەگەر ActiveDeathMachine بە Push Model ڕێپلیکەیتکراوە، MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ActiveDeathMachine, this); زیاد بکە
 
         bIsDeathMachineActive = false;
         bIsEndingDeathMachine = false;
@@ -2149,9 +2295,6 @@ void AHama::RemoveDeathMachine()
 
         PreDeathMachineWeapon = nullptr;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PreDeathMachineWeapon, this);
-
-        World->GetTimerManager().ClearTimer(SwapFailSafeHandle);
-        World->GetTimerManager().ClearTimer(PendingSwapCompleteTimerHandle);
 
         if (CurrentWeapon == OldDeathMachine)
         {
@@ -2160,21 +2303,33 @@ void AHama::RemoveDeathMachine()
             OnRep_CurrentWeapon(OldDeathMachine);
         }
 
-        if (IsValid(OldDeathMachine))
+        if (IsValid(OldDeathMachine)
+            && OldDeathMachine != CurrentWeapon
+            && OldDeathMachine != PrimaryWeapon
+            && OldDeathMachine != SecondaryWeapon
+            && OldDeathMachine != ThirdWeapon)
         {
             OldDeathMachine->ForceStopFire();
+            OldDeathMachine->CancelReload();
             OldDeathMachine->Destroy();
         }
         return;
     }
 
-    ABaseWeapon* WeaponToEquip = IsValid(PreDeathMachineWeapon) ? PreDeathMachineWeapon.Get() : GetBestAvailableWeapon();
+    ABaseWeapon* WeaponToEquip = (IsValid(PreDeathMachineWeapon) && PreDeathMachineWeapon != ActiveDeathMachine)
+        ? PreDeathMachineWeapon.Get()
+        : GetBestAvailableWeapon();
 
     // چارەسەری ئیکسپلۆیتی مانەوەی هەمیشەیی DeathMachine ئەگەر هیچ چەکێکی تر نەمابێت یان لە کاتی فڕێدانی نارنجۆکدا بێت
     if (!IsValid(WeaponToEquip) || (ThrowableComponent && ThrowableComponent->IsThrowingInProcess()))
     {
+        ForceCancelSwapOnServer(true, true);
+        World->GetTimerManager().ClearTimer(DeathMachineTimerHandle);
+
+        ABaseWeapon* PreviousWeapon = CurrentWeapon;
         ABaseWeapon* OldDeathMachine = ActiveDeathMachine;
         ActiveDeathMachine = nullptr;
+        // ئەگەر ActiveDeathMachine بە Push Model ڕێپلیکەیتکراوە، MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ActiveDeathMachine, this); زیاد بکە
 
         bIsDeathMachineActive = false;
         bIsEndingDeathMachine = false;
@@ -2183,20 +2338,38 @@ void AHama::RemoveDeathMachine()
         PreDeathMachineWeapon = nullptr;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PreDeathMachineWeapon, this);
 
+        if (IsValid(PreviousWeapon) && PreviousWeapon != WeaponToEquip && PreviousWeapon != OldDeathMachine)
+        {
+            PreviousWeapon->ForceStopFire();
+            PreviousWeapon->CancelReload();
+            PreviousWeapon->SetActorHiddenInGame(true);
+            PreviousWeapon->SetActorEnableCollision(false);
+        }
+
         CurrentWeapon = WeaponToEquip; // ئەگەر هیچ نەمابوو دەبێتە nullptr
         MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
 
         if (IsValid(CurrentWeapon))
         {
-            CurrentWeapon->SetWeaponNetActive(true);
             CurrentWeapon->EquipWeapon(this);
         }
 
-        OnRep_CurrentWeapon(OldDeathMachine);
+        OnRep_CurrentWeapon(PreviousWeapon);
 
-        if (IsValid(OldDeathMachine))
+        if (IsValid(PreviousWeapon) && PreviousWeapon != CurrentWeapon && PreviousWeapon != OldDeathMachine)
+        {
+            PreviousWeapon->SetWeaponNetActive(false);
+            PreviousWeapon->FlushNetDormancy();
+        }
+
+        if (IsValid(OldDeathMachine)
+            && OldDeathMachine != CurrentWeapon
+            && OldDeathMachine != PrimaryWeapon
+            && OldDeathMachine != SecondaryWeapon
+            && OldDeathMachine != ThirdWeapon)
         {
             OldDeathMachine->ForceStopFire();
+            OldDeathMachine->CancelReload();
             OldDeathMachine->Destroy();
         }
         return;
@@ -2214,7 +2387,10 @@ void AHama::RemoveDeathMachine()
             {
                 if (!bIsDeathMachineActive && !IsValid(ActiveDeathMachine)) return;
 
-                ABaseWeapon* SafeTarget = WeakWeaponToEquip.IsValid() ? WeakWeaponToEquip.Get() : GetBestAvailableWeapon();
+                ABaseWeapon* SafeTarget = (WeakWeaponToEquip.IsValid() && WeakWeaponToEquip.Get() != ActiveDeathMachine)
+                    ? WeakWeaponToEquip.Get()
+                    : GetBestAvailableWeapon();
+
                 if (IsValid(SafeTarget))
                 {
                     ServerPendingWeapon = SafeTarget;
@@ -2222,17 +2398,32 @@ void AHama::RemoveDeathMachine()
                 }
                 else
                 {
+                    ForceCancelSwapOnServer(true, true);
+
                     ABaseWeapon* OldDM = ActiveDeathMachine;
                     ActiveDeathMachine = nullptr;
+                    // ئەگەر ActiveDeathMachine بە Push Model ڕێپلیکەیتکراوە، MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ActiveDeathMachine, this); زیاد بکە
+
                     bIsDeathMachineActive = false;
                     bIsEndingDeathMachine = false;
                     MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
+
                     PreDeathMachineWeapon = nullptr;
                     MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PreDeathMachineWeapon, this);
+
                     CurrentWeapon = nullptr;
                     MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
                     OnRep_CurrentWeapon(OldDM);
-                    if (IsValid(OldDM)) OldDM->Destroy();
+
+                    if (IsValid(OldDM)
+                        && OldDM != PrimaryWeapon
+                        && OldDM != SecondaryWeapon
+                        && OldDM != ThirdWeapon)
+                    {
+                        OldDM->ForceStopFire();
+                        OldDM->CancelReload();
+                        OldDM->Destroy();
+                    }
                 }
             }),
         AnimDuration + 0.5f,
@@ -2245,17 +2436,21 @@ void AHama::ForceRemoveDeathMachineImmediate()
     if (!HasAuthority()) return;
     if (!bIsDeathMachineActive && !IsValid(ActiveDeathMachine)) return;
 
+    ForceCancelSwapOnServer(true, true);
+
     if (UWorld* World = GetWorld())
     {
         World->GetTimerManager().ClearTimer(DeathMachineTimerHandle);
-        World->GetTimerManager().ClearTimer(SwapFailSafeHandle);
-        World->GetTimerManager().ClearTimer(PendingSwapCompleteTimerHandle);
     }
 
     ABaseWeapon* OldDM = ActiveDeathMachine;
-    ABaseWeapon* TargetWeapon = IsValid(PreDeathMachineWeapon) ? PreDeathMachineWeapon.Get() : GetBestAvailableWeapon();
+    ABaseWeapon* TargetWeapon = (IsValid(PreDeathMachineWeapon) && PreDeathMachineWeapon != OldDM)
+        ? PreDeathMachineWeapon.Get()
+        : GetBestAvailableWeapon();
 
     ActiveDeathMachine = nullptr;
+    // ئەگەر ActiveDeathMachine بە Push Model ڕێپلیکەیتکراوە، MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ActiveDeathMachine, this); زیاد بکە
+
     bIsDeathMachineActive = false;
     bIsEndingDeathMachine = false;
     MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
@@ -2270,16 +2465,20 @@ void AHama::ForceRemoveDeathMachineImmediate()
 
         if (IsValid(CurrentWeapon))
         {
-            CurrentWeapon->SetWeaponNetActive(true);
             CurrentWeapon->EquipWeapon(this);
         }
 
         OnRep_CurrentWeapon(OldDM);
     }
 
-    if (IsValid(OldDM))
+    if (IsValid(OldDM)
+        && OldDM != CurrentWeapon
+        && OldDM != PrimaryWeapon
+        && OldDM != SecondaryWeapon
+        && OldDM != ThirdWeapon)
     {
         OldDM->ForceStopFire();
+        OldDM->CancelReload();
         OldDM->Destroy();
     }
 }

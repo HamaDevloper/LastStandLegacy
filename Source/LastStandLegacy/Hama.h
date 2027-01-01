@@ -794,12 +794,13 @@ protected:
     UPROPERTY(Transient)
     TObjectPtr<ABaseWeapon> ServerPendingWeapon = nullptr;
 
-    double ServerPendingSwapStartTime = 0.0;
-    double LastServerSwapRequestTime = 0.0;
-    double LastServerCancelSwapTime = 0.0;
+    double ServerPendingSwapStartTime = -1.0;
+    double LastServerSwapRequestTime = -1.0;
+    double LastServerCancelSwapTime = -1.0;
 
     bool bIsEndingDeathMachine = false;
     FTimerHandle PendingSwapCompleteTimerHandle;
+    FTimerHandle DeferredStopSwapTimerHandle;
 
     // دەبێت بەپێی شوێنی AnimNotifyـی ناو SwapWeaponMontage ڕێکی بخەیت (بۆ نموونە کاتی Notify دابەش کاتی گشتی Montage)
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Swap", meta = (ClampMin = "0.05", ClampMax = "0.95"))
@@ -816,8 +817,8 @@ protected:
     bool bPendingPostSwapActions = false;
     TWeakObjectPtr<ABaseWeapon> ExpectedPostSwapWeapon;
 
-    double LastServerRollbackSentTime = 0.0;
-    double LastMulticastStopTime = 0.0;
+    double LastServerRollbackSentTime = -1.0;
+    double LastMulticastStopTime = -1.0;
 
     void ExecutePostSwapActions();
     void RejectSwapRequest(bool bCancelActiveServerSwap);
