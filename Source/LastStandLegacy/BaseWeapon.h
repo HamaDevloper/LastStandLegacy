@@ -242,8 +242,8 @@ protected:
 
     int32 CurrentBurstShotsLeft = 0;
 
-    float NextAllowedFireTime;
-    float ServerNextAllowedFireTime;
+    double NextAllowedFireTime;
+    double ServerNextAllowedFireTime;
 
 public:
     UPROPERTY(ReplicatedUsing = OnRep_Reload, BlueprintReadOnly, Category = "Weapon|LiveStats")
@@ -320,12 +320,11 @@ protected:
     TObjectPtr<APlayerController> OwnerController;
 
     mutable TWeakObjectPtr<ALastStandLegacyGameState> GSCache;
-
-    UPROPERTY(Transient)
-    mutable TObjectPtr<UGobbleGumComponent> CachedGobbleGumComp = nullptr;
-
+    mutable TWeakObjectPtr<UGobbleGumComponent> CachedGobbleGumComp;
+    mutable TWeakObjectPtr<const AHama> CachedGobbleOwner;
     ALastStandLegacyGameState* GetGameStateCache() const;
 
+    mutable bool bGobbleGumSearchCompleted = false;
 public:
     // --- Safe Fast-Path & Fallback Getters ---
     FORCEINLINE float GetWeaponMaxRange() const { return CurrentWeaponData.MaxRange; }
@@ -392,8 +391,8 @@ public:
 protected:
     FTimerHandle LeftFireTimerHandle;
     int32 LeftCurrentBurstShotsLeft = 0;
-    float LeftNextAllowedFireTime = 0.f;
-    float LeftServerNextAllowedFireTime = 0.f;
+    double LeftNextAllowedFireTime = 0.f;
+    double LeftServerNextAllowedFireTime = 0.f;
 
 public:
     void NotifyProjectileExploded(
@@ -433,8 +432,8 @@ private:
         const FVector& CameraDirection,
         float MaxRange,
         FVector& OutSpawnLocation,
-        FVector& OutLaunchDirection
-    ) const;
+        FVector& OutLaunchDirection,
+        bool bIsLeftHand = false) const;
 
     TMap<int32, TWeakObjectPtr<AWeaponProjectile>> LocalVisualProjectiles;
     int32 NextVisualProjectileId = 1;

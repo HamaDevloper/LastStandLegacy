@@ -61,12 +61,35 @@ void ABaseWeapon::OnRep_Owner()
 
 void ABaseWeapon::UpdateCachedReferences()
 {
-    OwnerCharacter = Cast<AHama>(GetOwner());
-    if (!OwnerCharacter) return;
+    AHama* NewOwnerCharacter = Cast<AHama>(GetOwner());
+    if (!IsValid(NewOwnerCharacter))
+    {
+        OwnerCharacter = nullptr;
+        HamaComponent = nullptr;
+        OwnerController = nullptr;
+        RecoilComponent = nullptr;
+        CachedGobbleGumComp.Reset();
+        CachedGobbleOwner.Reset();
+        bGobbleGumSearchCompleted = false;
+        return;
+    }
 
-    HamaComponent = OwnerCharacter->FindComponentByClass<UHamaComponent>();
-    OwnerController = Cast<APlayerController>(OwnerCharacter->GetController());
-    if (OwnerController)
+    const bool bCharacterChanged = (OwnerCharacter != NewOwnerCharacter);
+    OwnerCharacter = NewOwnerCharacter;
+
+    if (bCharacterChanged || !IsValid(HamaComponent))
+    {
+        HamaComponent = OwnerCharacter->FindComponentByClass<UHamaComponent>();
+    }
+
+    APlayerController* NewController = Cast<APlayerController>(OwnerCharacter->GetController());
+    if (OwnerController != NewController)
+    {
+        OwnerController = NewController;
+        RecoilComponent = nullptr;
+    }
+
+    if (IsValid(OwnerController))
     {
         CacheRecoil();
     }
@@ -102,7 +125,12 @@ void ABaseWeapon::InitializeWeaponData()
         MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, LeftCurrentAmmo, this);
         MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, ReserveAmmo, this);
         MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, Damage, this);
-        FlushNetDormancy();
+
+        if (NetDormancy != DORM_Awake)
+        {
+            FlushNetDormancy();
+        }
+        ForceNetUpdate();
     }
 
     const bool bIsDedicatedServer = (GetNetMode() == NM_DedicatedServer);
@@ -128,9 +156,9 @@ void ABaseWeapon::InitializeWeaponData()
             WeaponMesh->SetSkeletalMeshAsset(Mesh);
         }
 
-        if (bIsDedicatedServer)
+        if (bIsDedicatedServer && CurrentWeaponData.bIsProjectileWeapon)
         {
-            WeaponMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+            WeaponMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
         }
 
         if (!bIsDedicatedServer && LeftWeaponMesh)
@@ -153,7 +181,7 @@ void ABaseWeapon::InitializeWeaponData()
 
     OnWeaponDataInitialized.Broadcast();
 
-    if (!bIsDedicatedServer)
+    if (!bIsDedicatedServer && IsValid(OwnerCharacter) && OwnerCharacter->IsLocallyControlled() && IsEquipped())
     {
         OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
     }
@@ -166,13 +194,24 @@ void ABaseWeapon::OnRep_WeaponRowName()
 
 void ABaseWeapon::EquipWeapon(AHama* NewOwnerCharacter)
 {
-    if (!NewOwnerCharacter) return;
+    if (!HasAuthority() || !IsValid(NewOwnerCharacter)) return;
 
-    SetOwner(NewOwnerCharacter);
-    UpdateCachedReferences();
+    const bool bOwnerChanged = (GetOwner() != NewOwnerCharacter);
+    if (bOwnerChanged)
+    {
+        SetOwner(NewOwnerCharacter);
+        SetInstigator(NewOwnerCharacter);
+    }
+
+    const AController* CurrentOwnerCtrl = OwnerController;
+    if (bOwnerChanged || OwnerCharacter != NewOwnerCharacter || CurrentOwnerCtrl != NewOwnerCharacter->GetController())
+    {
+        UpdateCachedReferences();
+    }
+
     SetWeaponNetActive(true);
 
-    if (HasAuthority() && !NewOwnerCharacter->IsLocallyControlled())
+    if (!NewOwnerCharacter->IsLocallyControlled() && NewOwnerCharacter->GetController())
     {
         Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
     }
@@ -225,42 +264,86 @@ void ABaseWeapon::HandleFireLeft()
 
 void ABaseWeapon::StartFire()
 {
-    if (!OwnerCharacter) return;
-    if (GetWorldTimerManager().IsTimerActive(FireTimerHandle)) return;
+    UWorld* World = GetWorld();
+    if (!World || !OwnerCharacter || !IsEquipped()) return;
+    if (OwnerCharacter->bIsDead || OwnerCharacter->IsSwappingWeapon()
+        || OwnerCharacter->IsDrinkingPerk() || OwnerCharacter->IsBrawlerModeActive())
+    {
+        return;
+    }
 
+    FTimerManager& TimerManager = World->GetTimerManager();
+    if (TimerManager.IsTimerActive(FireTimerHandle)) return;
+
+    const bool bIsInfiniteAmmo = IsInfiniteAmmoActive();
+    const bool bCanUseReserve = (CanFireFromReserve() && ReserveAmmo > 0);
     const bool bBothEmpty = (CurrentAmmo <= 0 && (!IsAkimbo() || LeftCurrentAmmo <= 0));
-    if (bBothEmpty && ReserveAmmo <= 0 && !IsInfiniteAmmoActive())
+
+    if (bBothEmpty && ReserveAmmo <= 0 && !bIsInfiniteAmmo)
     {
         OwnerCharacter->AutoSwapToAvailableWeapon();
         return;
     }
 
-    if (bIsReloading)
+    // لە Akimboدا ئەگەر دەستی ڕاست بەتاڵ بێت و Reserve نەبێت، هیچ تایمەرێکی بێسوود دەست پێ ناکەین
+    if (CurrentAmmo <= 0 && ReserveAmmo <= 0 && !bIsInfiniteAmmo)
     {
-        if (CurrentAmmo > 0) CancelReload();
-        else return;
+        return;
     }
 
-    const float CurrentTime = GetWorld()->GetTimeSeconds();
-    const float Delay = NextAllowedFireTime - CurrentTime;
+    const bool bCanFireRightNow = (CurrentAmmo > 0 || bIsInfiniteAmmo || bCanUseReserve);
 
-    if (CurrentWeaponData.FireMode == EWeaponFireMode::Burst)
+    if (bIsReloading)
+    {
+        if (bCanFireRightNow)
+        {
+            CancelReload();
+        }
+        else
+        {
+            return;
+        }
+    }
+
+    const double CurrentTime = World->GetTimeSeconds();
+    const double Delay = NextAllowedFireTime - CurrentTime;
+
+    if (CurrentWeaponData.FireMode == EWeaponFireMode::Burst && bCanFireRightNow)
     {
         CurrentBurstShotsLeft = CurrentWeaponData.BurstShotCount;
     }
 
-    if (Delay <= 0.f)
+    if (Delay <= 0.0)
     {
         HandleFireLocal(false);
     }
+    else if (!bCanFireRightNow)
+    {
+        // ئەگەر مەخزەن بەتاڵ بێت و Reserve هەبێت، بە بێ چاوەڕوانی بۆ Delay ڕاستەوخۆ Reload دەست پێ دەکات
+        Reload();
+        return;
+    }
 
+    if (!IsValid(this) || !OwnerCharacter || !IsEquipped() || OwnerCharacter->bIsDead
+        || OwnerCharacter->IsSwappingWeapon() || OwnerCharacter->IsDrinkingPerk()
+        || OwnerCharacter->IsBrawlerModeActive())
+    {
+        return;
+    }
+
+    const bool bStillCanFire = (CurrentAmmo > 0 || bIsInfiniteAmmo || (CanFireFromReserve() && ReserveAmmo > 0));
     const bool bRepeats = (CurrentWeaponData.FireMode == EWeaponFireMode::Automatic ||
         (CurrentWeaponData.FireMode == EWeaponFireMode::Burst && CurrentBurstShotsLeft > 0));
-    if (bRepeats && !bIsReloading)
+
+    if (bRepeats && !bIsReloading && bStillCanFire)
     {
-        GetWorldTimerManager().SetTimer(
-            FireTimerHandle, this, &ABaseWeapon::HandleFireRight,
-            GetEffectiveFireRate(), true, Delay > 0.f ? Delay : -1.f
+        TimerManager.SetTimer(
+            FireTimerHandle,
+            this,
+            &ABaseWeapon::HandleFireRight,
+            GetEffectiveFireRate(),
+            true,
+            Delay > 0.0 ? static_cast<float>(Delay) : -1.f
         );
     }
 }
@@ -271,47 +354,89 @@ void ABaseWeapon::StartLeftFire()
     if (GEngine)
     {
         GEngine->AddOnScreenDebugMessage(-1, 4.0f, FColor::Yellow,
-            FString::Printf(TEXT("[StartFire] %s | Owner:%d | Clip:%d | Res:%d | Inf:%d | Reload:%d"),
-                *GetName(), OwnerCharacter != nullptr, CurrentAmmo, ReserveAmmo, IsInfiniteAmmoActive(), bIsReloading));
+            FString::Printf(TEXT("[StartLeftFire] %s | Owner:%d | LClip:%d | Res:%d | Inf:%d | Reload:%d"),
+                *GetName(), OwnerCharacter != nullptr, LeftCurrentAmmo, ReserveAmmo, IsInfiniteAmmoActive(), bIsReloading));
     }
 #endif
 
-    if (!IsAkimbo() || !OwnerCharacter) return;
-    if (GetWorldTimerManager().IsTimerActive(LeftFireTimerHandle)) return;
+    UWorld* World = GetWorld();
+    if (!World || !IsAkimbo() || !OwnerCharacter || !IsEquipped()) return;
+    if (OwnerCharacter->bIsDead || OwnerCharacter->IsSwappingWeapon()
+        || OwnerCharacter->IsDrinkingPerk() || OwnerCharacter->IsBrawlerModeActive())
+    {
+        return;
+    }
 
-    const bool bBothEmpty = (CurrentAmmo <= 0 && (!IsAkimbo() || LeftCurrentAmmo <= 0));
-    if (bBothEmpty && ReserveAmmo <= 0 && !IsInfiniteAmmoActive())
+    FTimerManager& TimerManager = World->GetTimerManager();
+    if (TimerManager.IsTimerActive(LeftFireTimerHandle)) return;
+
+    const bool bIsInfiniteAmmo = IsInfiniteAmmoActive();
+    const bool bCanUseReserve = (CanFireFromReserve() && ReserveAmmo > 0);
+    const bool bBothEmpty = (CurrentAmmo <= 0 && LeftCurrentAmmo <= 0);
+
+    if (bBothEmpty && ReserveAmmo <= 0 && !bIsInfiniteAmmo)
     {
         OwnerCharacter->AutoSwapToAvailableWeapon();
         return;
     }
 
-    if (bIsReloading)
+    if (LeftCurrentAmmo <= 0 && ReserveAmmo <= 0 && !bIsInfiniteAmmo)
     {
-        if (LeftCurrentAmmo > 0) CancelReload();
-        else return;
+        return;
     }
 
-    const float CurrentTime = GetWorld()->GetTimeSeconds();
-    const float Delay = LeftNextAllowedFireTime - CurrentTime;
+    const bool bCanFireLeftNow = (LeftCurrentAmmo > 0 || bIsInfiniteAmmo || bCanUseReserve);
 
-    if (CurrentWeaponData.FireMode == EWeaponFireMode::Burst)
+    if (bIsReloading)
+    {
+        if (bCanFireLeftNow)
+        {
+            CancelReload();
+        }
+        else
+        {
+            return;
+        }
+    }
+
+    const double CurrentTime = World->GetTimeSeconds();
+    const double Delay = LeftNextAllowedFireTime - CurrentTime;
+
+    if (CurrentWeaponData.FireMode == EWeaponFireMode::Burst && bCanFireLeftNow)
     {
         LeftCurrentBurstShotsLeft = CurrentWeaponData.BurstShotCount;
     }
 
-    if (Delay <= 0.f)
+    if (Delay <= 0.0)
     {
         HandleFireLocal(true);
     }
+    else if (!bCanFireLeftNow)
+    {
+        Reload();
+        return;
+    }
 
+    if (!IsValid(this) || !OwnerCharacter || !IsEquipped() || OwnerCharacter->bIsDead
+        || OwnerCharacter->IsSwappingWeapon() || OwnerCharacter->IsDrinkingPerk()
+        || OwnerCharacter->IsBrawlerModeActive())
+    {
+        return;
+    }
+
+    const bool bStillCanFire = (LeftCurrentAmmo > 0 || bIsInfiniteAmmo || (CanFireFromReserve() && ReserveAmmo > 0));
     const bool bRepeats = (CurrentWeaponData.FireMode == EWeaponFireMode::Automatic ||
         (CurrentWeaponData.FireMode == EWeaponFireMode::Burst && LeftCurrentBurstShotsLeft > 0));
-    if (bRepeats && !bIsReloading)
+
+    if (bRepeats && !bIsReloading && bStillCanFire)
     {
-        GetWorldTimerManager().SetTimer(
-            LeftFireTimerHandle, this, &ABaseWeapon::HandleFireLeft,
-            GetEffectiveFireRate(), true, Delay > 0.f ? Delay : -1.f
+        TimerManager.SetTimer(
+            LeftFireTimerHandle,
+            this,
+            &ABaseWeapon::HandleFireLeft,
+            GetEffectiveFireRate(),
+            true,
+            Delay > 0.0 ? static_cast<float>(Delay) : -1.f
         );
     }
 }
@@ -450,7 +575,13 @@ bool ABaseWeapon::CanFireFromReserve()
 
 void ABaseWeapon::HandleFireLocal(bool bIsLeftHand)
 {
-    if (!OwnerCharacter || !OwnerCharacter->IsLocallyControlled()) return;
+    UWorld* World = GetWorld();
+    if (!World || !OwnerCharacter || !OwnerCharacter->IsLocallyControlled() || !IsEquipped()) return;
+    if (bIsReloading || OwnerCharacter->bIsDead
+        || OwnerCharacter->IsDrinkingPerk() || OwnerCharacter->IsBrawlerModeActive())
+    {
+        return;
+    }
     if (bIsLeftHand && !IsAkimbo()) return;
 
     if (!OwnerController)
@@ -461,10 +592,10 @@ void ABaseWeapon::HandleFireLocal(bool bIsLeftHand)
 
     int32& ActiveClipAmmo = (bIsLeftHand && IsAkimbo()) ? LeftCurrentAmmo : CurrentAmmo;
     int32& ActiveBurstLeft = bIsLeftHand ? LeftCurrentBurstShotsLeft : CurrentBurstShotsLeft;
-    float& ActiveNextFireTime = bIsLeftHand ? LeftNextAllowedFireTime : NextAllowedFireTime;
+    double& ActiveNextFireTime = bIsLeftHand ? LeftNextAllowedFireTime : NextAllowedFireTime;
 
     const bool bIsInfiniteNow = IsInfiniteAmmoActive();
-    const bool bCanUseReserveStart = (!bIsInfiniteNow && CanFireFromReserve());
+    const bool bCanUseReserveStart = (!bIsInfiniteNow && CanFireFromReserve() && ReserveAmmo > 0);
 
     if (ActiveClipAmmo <= 0 && !bIsInfiniteNow && !bCanUseReserveStart)
     {
@@ -482,69 +613,14 @@ void ABaseWeapon::HandleFireLocal(bool bIsLeftHand)
         return;
     }
 
-    if (CurrentWeaponData.FireMode == EWeaponFireMode::Burst)
+    if (CurrentWeaponData.FireMode == EWeaponFireMode::Burst && ActiveBurstLeft <= 0)
     {
-        if (ActiveBurstLeft <= 0)
-        {
-            bIsLeftHand ? StopLeftFire() : StopFire();
-            return;
-        }
-        ActiveBurstLeft--;
-    }
-
-    if (!bIsInfiniteNow)
-    {
-        if (bCanUseReserveStart)
-        {
-            ReserveAmmo = FMath::Max(0, ReserveAmmo - 1);
-        }
-        else
-        {
-            ActiveClipAmmo = FMath::Max(0, ActiveClipAmmo - 1);
-        }
-
-        OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
-    }
-
-    BurstCounter = (BurstCounter >= 255) ? 1 : (BurstCounter + 1);
-
-    if (HasAuthority())
-    {
-        if (!bIsInfiniteNow)
-        {
-            if (bCanUseReserveStart)
-            {
-                MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, ReserveAmmo, this);
-            }
-            else if (bIsLeftHand && IsAkimbo())
-            {
-                MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, LeftCurrentAmmo, this);
-            }
-            else
-            {
-                MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, CurrentAmmo, this);
-            }
-        }
-        MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, BurstCounter, this);
-    }
-
-    if (ShootForceFeedback)
-    {
-        FForceFeedbackParameters FeedbackParams;
-        FeedbackParams.bLooping = false;
-        FeedbackParams.Tag = TEXT("WeaponFire");
-        OwnerController->ClientPlayForceFeedback(ShootForceFeedback, FeedbackParams);
+        bIsLeftHand ? StopLeftFire() : StopFire();
+        return;
     }
 
     const int32 RequestedShots = (OwnerCharacter->HasDoubleTap()) ? 2 : 1;
-
-    const float CurrentTime = GetWorld()->GetTimeSeconds();
-    ActiveNextFireTime = CurrentTime + GetEffectiveFireRate();
-
-    if (HamaComponent && HamaComponent->IsSprinting()) HamaComponent->StopSprinting();
-
-    ApplyRecoilAndCameraShake();
-    PlayWeaponEffects();
+    const double CurrentTime = World->GetTimeSeconds();
 
     FVector CameraLoc;
     FRotator CameraRot;
@@ -558,21 +634,6 @@ void ABaseWeapon::HandleFireLocal(bool bIsLeftHand)
 
     TArray<FVector_NetQuantizeNormal> ShotDirections;
     ShotDirections.Reserve(RequestedShots);
-
-#if !UE_BUILD_SHIPPING
-    USkeletalMeshComponent* ActiveMesh = (bIsLeftHand && IsAkimbo() && LeftWeaponMesh)
-        ? LeftWeaponMesh.Get()
-        : WeaponMesh.Get();
-
-    const FVector MuzzleLoc = (ActiveMesh && ActiveMesh->DoesSocketExist(CurrentWeaponData.MuzzleLocationName))
-        ? ActiveMesh->GetSocketLocation(CurrentWeaponData.MuzzleLocationName)
-        : CameraLoc;
-
-    FCollisionQueryParams VisualParams;
-    VisualParams.AddIgnoredActor(this);
-    VisualParams.AddIgnoredActor(OwnerCharacter);
-    VisualParams.bTraceComplex = false;
-#endif
 
     for (int32 i = 0; i < RequestedShots; ++i)
     {
@@ -589,11 +650,69 @@ void ABaseWeapon::HandleFireLocal(bool bIsLeftHand)
         }
 
         ShotDirections.Add(ShootDir);
+    }
+
+    // لەسەر Remote Client پیشبینی خۆمان دەکەین؛ بەڵام لەسەر Host دوای پەسەندکردنی Server_ProcessShot کەم دەکەینەوە تا فیشەک نەفەوتێت
+    const bool bIsHost = HasAuthority();
+    if (!bIsHost)
+    {
+        if (!bIsInfiniteNow)
+        {
+            if (bCanUseReserveStart)
+            {
+                ReserveAmmo = FMath::Max(0, ReserveAmmo - 1);
+            }
+            else
+            {
+                ActiveClipAmmo = FMath::Max(0, ActiveClipAmmo - 1);
+            }
+
+            OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+        }
+
+        BurstCounter = (BurstCounter >= 255) ? 1 : (BurstCounter + 1);
+    }
+
+    const auto BurstBefore = BurstCounter;
+    Server_ProcessShot(CameraLoc, ShotDirections, bIsLeftHand);
+
+    // ئەگەر Host بێت و تەقەکە لە سێرڤەر ڕەتکرابێتەوە، هیچ فیشەک و ئێفێکت و کاتێک ناگۆڕدرێت
+    if (bIsHost && (!IsValid(this) || !OwnerCharacter || !OwnerController || BurstCounter == BurstBefore))
+    {
+        return;
+    }
+
+    if (CurrentWeaponData.FireMode == EWeaponFireMode::Burst)
+    {
+        ActiveBurstLeft = FMath::Max(0, ActiveBurstLeft - 1);
+    }
+
+    ActiveNextFireTime = CurrentTime + GetEffectiveFireRate();
+
+    if (bIsHost && (OwnerCharacter->bIsDead || !IsEquipped()))
+    {
+        return;
+    }
 
 #if !UE_BUILD_SHIPPING
-        const FVector TraceEnd = CameraLoc + (ShootDir * CurrentWeaponData.MaxRange);
+    USkeletalMeshComponent* ActiveMesh = (bIsLeftHand && IsAkimbo() && LeftWeaponMesh)
+        ? LeftWeaponMesh.Get()
+        : WeaponMesh.Get();
+
+    const FVector MuzzleLoc = (ActiveMesh && ActiveMesh->DoesSocketExist(CurrentWeaponData.MuzzleLocationName))
+        ? ActiveMesh->GetSocketLocation(CurrentWeaponData.MuzzleLocationName)
+        : CameraLoc;
+
+    FCollisionQueryParams VisualParams;
+    VisualParams.AddIgnoredActor(this);
+    VisualParams.AddIgnoredActor(OwnerCharacter);
+    VisualParams.bTraceComplex = false;
+
+    for (const FVector_NetQuantizeNormal& ShootDir : ShotDirections)
+    {
+        const FVector TraceEnd = CameraLoc + (FVector(ShootDir) * CurrentWeaponData.MaxRange);
         FHitResult VisualHit;
-        const bool bHit = GetWorld()->LineTraceSingleByChannel(
+        const bool bHit = World->LineTraceSingleByChannel(
             VisualHit,
             CameraLoc,
             TraceEnd,
@@ -602,15 +721,27 @@ void ABaseWeapon::HandleFireLocal(bool bIsLeftHand)
         );
 
         const FVector ImpactPoint = bHit ? VisualHit.ImpactPoint : TraceEnd;
-        DrawDebugLine(GetWorld(), MuzzleLoc, ImpactPoint, bIsLeftHand ? FColor::Cyan : FColor::Green, false, 1.5f, 0, 1.0f);
+        DrawDebugLine(World, MuzzleLoc, ImpactPoint, bIsLeftHand ? FColor::Cyan : FColor::Green, false, 1.5f, 0, 1.0f);
+    }
 #endif
+
+    if (HamaComponent && HamaComponent->IsSprinting()) HamaComponent->StopSprinting();
+
+    if (ShootForceFeedback)
+    {
+        FForceFeedbackParameters FeedbackParams;
+        FeedbackParams.bLooping = false;
+        FeedbackParams.Tag = TEXT("WeaponFire");
+        OwnerController->ClientPlayForceFeedback(ShootForceFeedback, FeedbackParams);
     }
 
-    Server_ProcessShot(CameraLoc, ShotDirections, bIsLeftHand);
+    ApplyRecoilAndCameraShake();
+    PlayWeaponEffects();
 
-    const bool bCanUseReserveEnd = (!bIsInfiniteNow && CanFireFromReserve());
-    const bool bThisHandEmpty = (ActiveClipAmmo <= 0 && !bIsInfiniteNow && !bCanUseReserveEnd);
-    const bool bBothEmpty = (CurrentAmmo <= 0 && (!IsAkimbo() || LeftCurrentAmmo <= 0) && !bIsInfiniteNow && !bCanUseReserveEnd);
+    const bool bIsInfiniteEnd = bIsHost ? IsInfiniteAmmoActive() : bIsInfiniteNow;
+    const bool bCanUseReserveEnd = (!bIsInfiniteEnd && CanFireFromReserve() && ReserveAmmo > 0);
+    const bool bThisHandEmpty = (ActiveClipAmmo <= 0 && !bIsInfiniteEnd && !bCanUseReserveEnd);
+    const bool bBothEmpty = (CurrentAmmo <= 0 && (!IsAkimbo() || LeftCurrentAmmo <= 0) && !bIsInfiniteEnd && !bCanUseReserveEnd);
     const bool bBurstFinished = (CurrentWeaponData.FireMode == EWeaponFireMode::Burst && ActiveBurstLeft <= 0);
 
     if (bBothEmpty)
@@ -630,150 +761,240 @@ void ABaseWeapon::Server_ProcessShot_Implementation(
     const TArray<FVector_NetQuantizeNormal>& ShotDirections,
     bool bIsLeftHand)
 {
-    if (!OwnerCharacter) return;
+    UWorld* World = GetWorld();
+    if (!World || !OwnerCharacter) return;
     if (bIsLeftHand && !IsAkimbo()) return;
 
-    // Agar server hata esta la reload-da bet, teq reject bka
-    if (bIsReloading)
+    const bool bIsLocalOwner = OwnerCharacter->IsLocallyControlled();
+
+    // پشکنینی دۆخە سەرەکییەکان (IsDowned بلۆک ناکرێت تا دەمانچەی کاتی Downed کار بکات)
+    if (bIsReloading || !IsEquipped() || OwnerCharacter->bIsDead
+        || OwnerCharacter->IsDrinkingPerk() || OwnerCharacter->IsBrawlerModeActive())
+    {
+        if (!bIsLocalOwner)
+        {
+            Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+        }
+        return;
+    }
+
+    // ڕێگری لە ناردنی CameraLocationی ساختە (550cm تا بۆ Third-Personـیش بگونجێت)
+    constexpr double MaxAllowedCamDistSq = 550.0 * 550.0;
+    if (!bIsLocalOwner && FVector::DistSquared(FVector(CameraLocation), OwnerCharacter->GetActorLocation()) > MaxAllowedCamDistSq)
     {
         Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
         return;
+    }
+
+    const int32 MaxAllowedShots = OwnerCharacter->HasDoubleTap() ? 2 : 1;
+    if (ShotDirections.Num() == 0 || ShotDirections.Num() > MaxAllowedShots)
+    {
+        if (!bIsLocalOwner)
+        {
+            Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+        }
+        return;
+    }
+
+    // پشکنینی ZeroVector بۆ هەموو گوللەکان (Hitscan و Projectile)
+    TArray<FVector, TInlineAllocator<2>> ValidatedDirs;
+    for (const FVector_NetQuantizeNormal& RawDir : ShotDirections)
+    {
+        const FVector Dir = RawDir.GetSafeNormal();
+        if (Dir.IsNearlyZero())
+        {
+            if (!bIsLocalOwner)
+            {
+                Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+            }
+            return;
+        }
+        ValidatedDirs.Add(Dir);
     }
 
     int32& ActiveClipAmmo = (bIsLeftHand && IsAkimbo()) ? LeftCurrentAmmo : CurrentAmmo;
-    float& ActiveServerNextTime = bIsLeftHand ? LeftServerNextAllowedFireTime : ServerNextAllowedFireTime;
+    double& ActiveServerNextTime = bIsLeftHand ? LeftServerNextAllowedFireTime : ServerNextAllowedFireTime;
 
-    const float CurrentTime = GetWorld()->GetTimeSeconds();
+    const double CurrentTime = World->GetTimeSeconds();
     const float EffectiveFireRate = GetEffectiveFireRate();
-    const int32 MaxAllowedShots = OwnerCharacter->HasDoubleTap() ? 2 : 1;
-
-    if (ShotDirections.Num() == 0 || ShotDirections.Num() > MaxAllowedShots)
-    {
-        Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
-        return;
-    }
 
     const bool bIsInfiniteAmmoNow = IsInfiniteAmmoActive();
-    const bool bUseReserve = (!bIsInfiniteAmmoNow && CanFireFromReserve());
-    if (!OwnerCharacter->IsLocallyControlled() && !bIsInfiniteAmmoNow && !bUseReserve && ActiveClipAmmo <= 0)
+    const bool bUseReserve = (!bIsInfiniteAmmoNow && CanFireFromReserve() && ReserveAmmo > 0);
+    if (!bIsInfiniteAmmoNow && !bUseReserve && ActiveClipAmmo <= 0)
     {
-        Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
-        return;
-    }
-
-    const float Tolerance = FMath::Max(0.08f, EffectiveFireRate * 0.25f);
-    if (CurrentTime < (ActiveServerNextTime - Tolerance))
-    {
-        Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
-        return;
-    }
-
-    FVector ProjSpawnLocation = FVector::ZeroVector;
-    FVector ProjLaunchDirection = FVector::ZeroVector;
-    if (CurrentWeaponData.bIsProjectileWeapon)
-    {
-        if (!CurrentWeaponData.ProjectileClass ||
-            !BuildServerProjectileLaunch(
-                CameraLocation,
-                ShotDirections[0].GetSafeNormal(),
-                CurrentWeaponData.MaxRange,
-                ProjSpawnLocation,
-                ProjLaunchDirection))
+        if (!bIsLocalOwner)
         {
             Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+        }
+        return;
+    }
+
+    const double Tolerance = FMath::Max(0.08, static_cast<double>(EffectiveFireRate) * 0.25);
+    if (!bIsLocalOwner && CurrentTime < (ActiveServerNextTime - Tolerance))
+    {
+        Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+        return;
+    }
+
+    // یەکەم جار هەموو ئاراستەکانی Projectile ئامادە دەکەین، پاشان Spawn دەکەین تا هیچ Actor Leakێک ڕوونەدات
+    struct FPreparedLaunch
+    {
+        FVector SpawnLocation = FVector::ZeroVector;
+        FVector LaunchDirection = FVector::ZeroVector;
+        FTransform SpawnTransform;
+    };
+    struct FPendingProjectile
+    {
+        AWeaponProjectile* Actor = nullptr;
+        FVector SpawnLocation = FVector::ZeroVector;
+        FVector LaunchDirection = FVector::ZeroVector;
+        FTransform SpawnTransform;
+    };
+    TArray<FPendingProjectile, TInlineAllocator<2>> DeferredProjectiles;
+
+    if (CurrentWeaponData.bIsProjectileWeapon)
+    {
+        if (!CurrentWeaponData.ProjectileClass)
+        {
+            if (!bIsLocalOwner)
+            {
+                Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+            }
+            return;
+        }
+
+        TArray<FPreparedLaunch, TInlineAllocator<2>> PreparedLaunches;
+        for (const FVector& Dir : ValidatedDirs)
+        {
+            FVector ProjSpawnLocation = FVector::ZeroVector;
+            FVector ProjLaunchDirection = FVector::ZeroVector;
+            if (!BuildServerProjectileLaunch(
+                CameraLocation,
+                Dir,
+                CurrentWeaponData.MaxRange,
+                ProjSpawnLocation,
+                ProjLaunchDirection,
+                bIsLeftHand))
+            {
+                if (!bIsLocalOwner)
+                {
+                    Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+                }
+                return;
+            }
+
+            PreparedLaunches.Add({ ProjSpawnLocation, ProjLaunchDirection, FTransform(ProjLaunchDirection.Rotation(), ProjSpawnLocation) });
+        }
+
+        APawn* InstigatorPawn = OwnerCharacter;
+        for (const FPreparedLaunch& Launch : PreparedLaunches)
+        {
+            AWeaponProjectile* ServerProjectile = World->SpawnActorDeferred<AWeaponProjectile>(
+                CurrentWeaponData.ProjectileClass,
+                Launch.SpawnTransform,
+                this,
+                InstigatorPawn,
+                ESpawnActorCollisionHandlingMethod::AlwaysSpawn
+            );
+
+            if (ServerProjectile)
+            {
+                DeferredProjectiles.Add({ ServerProjectile, Launch.SpawnLocation, Launch.LaunchDirection, Launch.SpawnTransform });
+            }
+        }
+
+        // ئەگەر هیچ مووشەکێک دروست نەبوو، فیشەک و BurstCounter نافەوتێنین
+        if (DeferredProjectiles.Num() == 0)
+        {
+            if (!bIsLocalOwner)
+            {
+                Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+            }
             return;
         }
     }
 
-    if (!OwnerCharacter->IsLocallyControlled())
+    // بڕینی فیشەک و نوێکردنەوەی BurstCounter (بۆ Hostـیش تەنها دوای پەسەندکردن ڕوودەدات)
+    if (!bIsInfiniteAmmoNow)
     {
-        if (!bIsInfiniteAmmoNow)
+        if (bUseReserve)
         {
-            if (bUseReserve)
+            ReserveAmmo = FMath::Max(0, ReserveAmmo - 1);
+            MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, ReserveAmmo, this);
+        }
+        else
+        {
+            ActiveClipAmmo = FMath::Max(0, ActiveClipAmmo - 1);
+            if (bIsLeftHand && IsAkimbo())
             {
-                ReserveAmmo = FMath::Max(0, ReserveAmmo - 1);
-                MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, ReserveAmmo, this);
+                MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, LeftCurrentAmmo, this);
             }
             else
             {
-                ActiveClipAmmo = FMath::Max(0, ActiveClipAmmo - 1);
-                if (bIsLeftHand && IsAkimbo())
-                {
-                    MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, LeftCurrentAmmo, this);
-                }
-                else
-                {
-                    MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, CurrentAmmo, this);
-                }
+                MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, CurrentAmmo, this);
             }
         }
 
-        BurstCounter = (BurstCounter >= 255) ? 1 : (BurstCounter + 1);
-        MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, BurstCounter, this);
-
-        if (GetNetMode() != NM_DedicatedServer)
+        if (bIsLocalOwner)
         {
-            OnRep_BurstCounter();
+            OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
         }
+    }
+
+    BurstCounter = (BurstCounter >= 255) ? 1 : (BurstCounter + 1);
+    MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, BurstCounter, this);
+
+    if (!bIsLocalOwner && GetNetMode() != NM_DedicatedServer)
+    {
+        OnRep_BurstCounter();
     }
 
     ActiveServerNextTime = FMath::Max(ActiveServerNextTime, CurrentTime) + EffectiveFireRate;
 
     if (CurrentWeaponData.bIsProjectileWeapon)
     {
-        const int32 ProjectileId = NextVisualProjectileId++;
-        if (NextVisualProjectileId <= 0)
-        {
-            NextVisualProjectileId = 1;
-        }
-
-        const FTransform SpawnTransform(ProjLaunchDirection.Rotation(), ProjSpawnLocation);
         APawn* InstigatorPawn = OwnerCharacter;
-
-        AWeaponProjectile* ServerProjectile = GetWorld()->SpawnActorDeferred<AWeaponProjectile>(
-            CurrentWeaponData.ProjectileClass,
-            SpawnTransform,
-            this,
-            InstigatorPawn,
-            ESpawnActorCollisionHandlingMethod::AlwaysSpawn
-        );
-
-        if (!ServerProjectile)
+        for (const FPendingProjectile& Pending : DeferredProjectiles)
         {
-            return;
+            const int32 ProjectileId = NextVisualProjectileId++;
+            if (NextVisualProjectileId <= 0)
+            {
+                NextVisualProjectileId = 1;
+            }
+
+            Pending.Actor->InitAuthoritativeProjectile(
+                Pending.LaunchDirection,
+                CurrentWeaponData.ProjectileSpeed,
+                CurrentWeaponData.ProjectileGravityScale,
+                Damage,
+                CurrentWeaponData.SplashDamage,
+                CurrentWeaponData.ExplosionRadius,
+                CurrentWeaponData.SelfDamage,
+                CurrentWeaponData.MaxRange,
+                this,
+                OwnerCharacter,
+                InstigatorPawn,
+                ProjectileId
+            );
+
+            Multicast_SpawnVisualProjectile(
+                CurrentWeaponData.ProjectileClass,
+                Pending.SpawnLocation,
+                Pending.LaunchDirection,
+                CurrentWeaponData.ProjectileSpeed,
+                CurrentWeaponData.ProjectileGravityScale,
+                CurrentWeaponData.MaxRange,
+                ProjectileId
+            );
+
+            Pending.Actor->FinishSpawning(Pending.SpawnTransform);
         }
-
-        ServerProjectile->InitAuthoritativeProjectile(
-            ProjLaunchDirection,
-            CurrentWeaponData.ProjectileSpeed,
-            CurrentWeaponData.ProjectileGravityScale,
-            Damage,
-            CurrentWeaponData.SplashDamage,
-            CurrentWeaponData.ExplosionRadius,
-            CurrentWeaponData.SelfDamage,
-            CurrentWeaponData.MaxRange,
-            this,
-            OwnerCharacter,
-            InstigatorPawn,
-            ProjectileId
-        );
-
-        Multicast_SpawnVisualProjectile(
-            CurrentWeaponData.ProjectileClass,
-            ProjSpawnLocation,
-            ProjLaunchDirection,
-            CurrentWeaponData.ProjectileSpeed,
-            CurrentWeaponData.ProjectileGravityScale,
-            CurrentWeaponData.MaxRange,
-            ProjectileId
-        );
-
-        ServerProjectile->FinishSpawning(SpawnTransform);
         return;
     }
 
-    for (const FVector_NetQuantizeNormal& Dir : ShotDirections)
+    for (const FVector& Dir : ValidatedDirs)
     {
+        if (!IsValid(this) || !OwnerCharacter) break;
         ProcessShotLogic(CameraLocation, Dir);
     }
 }
@@ -781,7 +1002,7 @@ void ABaseWeapon::Server_ProcessShot_Implementation(
 void ABaseWeapon::ProcessShotLogic(const FVector& TraceStart, const FVector& ShootDir)
 {
     UWorld* World = GetWorld();
-    if (!HasAuthority() || !OwnerCharacter || !World) return;
+    if (!HasAuthority() || !OwnerCharacter || !World || ShootDir.IsNearlyZero()) return;
 
     const FVector TraceEnd = TraceStart + (ShootDir * CurrentWeaponData.MaxRange);
 
@@ -840,10 +1061,17 @@ void ABaseWeapon::ProcessShotLogic(const FVector& TraceStart, const FVector& Sho
 
 void ABaseWeapon::Client_ForceSyncAmmo_Implementation(int32 CurrentAmmoSync, int32 LeftCurrentAmmoSync, int32 ReserveAmmoSync)
 {
-    CurrentAmmo = CurrentAmmoSync;
-    LeftCurrentAmmo = LeftCurrentAmmoSync;
-    ReserveAmmo = ReserveAmmoSync;
-    OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+    if (!HasAuthority())
+    {
+        CurrentAmmo = FMath::Max(0, CurrentAmmoSync);
+        LeftCurrentAmmo = FMath::Max(0, LeftCurrentAmmoSync);
+        ReserveAmmo = FMath::Max(0, ReserveAmmoSync);
+    }
+
+    if (IsValid(OwnerCharacter) && OwnerCharacter->IsLocallyControlled() && IsEquipped())
+    {
+        OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+    }
 }
 
 void ABaseWeapon::PlayLocalHitEffects(const FHitResult& LocalHit)
@@ -911,13 +1139,18 @@ void ABaseWeapon::ApplyRecoilAndCameraShake()
 
 URecoilComponent* ABaseWeapon::CacheRecoil()
 {
-    if (RecoilComponent) return RecoilComponent;
-
-    if (OwnerController)
+    if (!IsValid(OwnerController))
     {
-        RecoilComponent = OwnerController->FindComponentByClass<URecoilComponent>();
+        RecoilComponent = nullptr;
+        return nullptr;
     }
 
+    if (IsValid(RecoilComponent) && RecoilComponent->GetOwner() == OwnerController)
+    {
+        return RecoilComponent;
+    }
+
+    RecoilComponent = OwnerController->FindComponentByClass<URecoilComponent>();
     return RecoilComponent;
 }
 
@@ -940,16 +1173,31 @@ ALastStandLegacyGameState* ABaseWeapon::GetGameStateCache() const
 
 UGobbleGumComponent* ABaseWeapon::GetCachedGobbleComponents() const
 {
-    if (!CachedGobbleGumComp)
+    const AHama* CurrentOwner = OwnerCharacter;
+    if (!IsValid(CurrentOwner))
     {
-        UWorld* World = GetWorld();
-        if (World && OwnerCharacter)
+        CachedGobbleGumComp.Reset();
+        CachedGobbleOwner.Reset();
+        bGobbleGumSearchCompleted = false;
+        return nullptr;
+    }
+
+    if (CachedGobbleOwner.Get() != CurrentOwner || !bGobbleGumSearchCompleted)
+    {
+        CachedGobbleOwner = CurrentOwner;
+        if (GetWorld())
         {
-            CachedGobbleGumComp = OwnerCharacter->FindComponentByClass<UGobbleGumComponent>();
+            CachedGobbleGumComp = CurrentOwner->FindComponentByClass<UGobbleGumComponent>();
+            bGobbleGumSearchCompleted = true;
+        }
+        else
+        {
+            CachedGobbleGumComp.Reset();
+            bGobbleGumSearchCompleted = false;
         }
     }
 
-    return CachedGobbleGumComp;
+    return CachedGobbleGumComp.Get();
 }
 
 bool ABaseWeapon::HasAmmo() const
@@ -992,12 +1240,32 @@ void ABaseWeapon::AddReserveAmmo(int32 MaxClipAmmo)
 
 void ABaseWeapon::Client_SyncReserveAmmo_Implementation(int32 AmmoToReserve)
 {
-    ReserveAmmo = AmmoToReserve;
+    if (!HasAuthority())
+    {
+        ReserveAmmo = FMath::Max(0, AmmoToReserve);
+    }
+
+    if (!IsValid(OwnerCharacter) || !OwnerCharacter->IsLocallyControlled() || !IsEquipped())
+    {
+        return;
+    }
+
     OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
 
-    if (CurrentAmmo <= 0 && (!IsAkimbo() || LeftCurrentAmmo <= 0))
+    const bool bBothClipsEmpty = (CurrentAmmo <= 0 && (!IsAkimbo() || LeftCurrentAmmo <= 0));
+    if (bBothClipsEmpty
+        && ReserveAmmo > 0
+        && !bIsReloading
+        && !OwnerCharacter->bIsDead
+        && !OwnerCharacter->IsSwappingWeapon()
+        && !OwnerCharacter->IsDrinkingPerk()
+        && !OwnerCharacter->IsBrawlerModeActive())
     {
-        if (OwnerCharacter && OwnerCharacter->IsSprinting()) OwnerCharacter->StopSprint();
+        if (OwnerCharacter->IsSprinting())
+        {
+            OwnerCharacter->StopSprint();
+        }
+        // خۆی Reload() لە سەرەتاوە SetCanInteract() دەپشکنێت، بۆیە تەنانەت ئەگەر لە کاتی Sprintدا false بووبێت، لێرە ڕێگری ناکات
         Reload();
     }
 }
@@ -1006,9 +1274,9 @@ void ABaseWeapon::ResetDownedAmmo(bool bIsFallbackWeapon)
 {
     if (!HasAuthority()) return;
 
-    const int32 DefaultStart = (CurrentWeaponData.InitialReserveAmmo >= 0)
+    const int32 DefaultStart = FMath::Max(0, (CurrentWeaponData.InitialReserveAmmo >= 0)
         ? CurrentWeaponData.InitialReserveAmmo
-        : CurrentWeaponData.MaxReserveAmmo;
+        : CurrentWeaponData.MaxReserveAmmo);
     const int32 ClipCap = FMath::Max(0, MaxAmmoInClip);
     const int32 MaxReserve = FMath::Max(0, CurrentWeaponData.MaxReserveAmmo);
     const bool bWeaponIsAkimbo = IsAkimbo();
@@ -1061,26 +1329,39 @@ void ABaseWeapon::ResetDownedAmmo(bool bIsFallbackWeapon)
 
     if (!bChanged) return;
 
-    FlushNetDormancy();
+    // ئەگەر چەکەکە خەوتوو بێت FlushNetDormancy بەخەبەری دەهێنێتەوە، و ForceNetUpdate ئەپدەیتەکە دەستبەجێ دەنێرێت
+    if (NetDormancy != DORM_Awake)
+    {
+        FlushNetDormancy();
+    }
+    ForceNetUpdate();
 
-    if (OwnerCharacter)
+    if (IsValid(OwnerCharacter))
     {
         if (OwnerCharacter->IsLocallyControlled())
         {
             OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
         }
-        else
+        else if (OwnerCharacter->GetController())
         {
             Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
         }
     }
 }
 
+// ئەگەر لە هیچ شوێنێکی C++ و Blueprintدا بەکار ناهێنرێت، ئەم RPCـیە بە تەواوی بسڕەوە
 void ABaseWeapon::Client_SyncDownedAmmo_Implementation(int32 NewCurrentAmmo, int32 NewReserveAmmo)
 {
-    CurrentAmmo = NewCurrentAmmo;
-    ReserveAmmo = NewReserveAmmo;
-    OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+    if (!HasAuthority())
+    {
+        CurrentAmmo = FMath::Max(0, NewCurrentAmmo);
+        ReserveAmmo = FMath::Max(0, NewReserveAmmo);
+    }
+
+    if (IsValid(OwnerCharacter) && OwnerCharacter->IsLocallyControlled() && IsEquipped())
+    {
+        OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+    }
 }
 
 UAnimSequence* ABaseWeapon::GetAimSequence() const
@@ -1195,16 +1476,33 @@ void ABaseWeapon::SetWeaponNetActive(bool bActive)
 
     if (bActive)
     {
-        SetNetDormancy(DORM_Awake);
-        SetNetUpdateFrequency(20.0f); // یان 30.0f بۆ چەکی زۆر خێرا
+        const float EffectiveFireRate = GetEffectiveFireRate();
+        const float TargetUpdateFreq = (EffectiveFireRate > 0.f)
+            ? FMath::Clamp(1.0f / EffectiveFireRate, 20.0f, 40.0f)
+            : 20.0f;
+
+        if (NetDormancy != DORM_Awake)
+        {
+            SetNetDormancy(DORM_Awake);
+        }
+
+        SetNetUpdateFrequency(TargetUpdateFreq);
         SetMinNetUpdateFrequency(5.0f);
-        FlushNetDormancy();
+        ForceNetUpdate();
     }
     else
     {
+        const bool bShouldFlush = (NetDormancy != DORM_DormantAll);
+
         SetNetUpdateFrequency(2.0f);
         SetMinNetUpdateFrequency(1.0f);
-        SetNetDormancy(DORM_DormantAll);
+
+        if (bShouldFlush)
+        {
+            SetNetDormancy(DORM_DormantAll);
+            FlushNetDormancy();
+            ForceNetUpdate();
+        }
     }
 }
 
@@ -1274,19 +1572,30 @@ float ABaseWeapon::GetCalculatedReloadTime() const
 
 void ABaseWeapon::Reload()
 {
+    UWorld* World = GetWorld();
+    if (!World || !IsValid(OwnerCharacter) || !OwnerCharacter->IsLocallyControlled() || !IsEquipped())
+    {
+        return;
+    }
+
+    if (bIsReloading || !OwnerCharacter->SetCanInteract())
+    {
+        return;
+    }
+
     const bool bBothClipsEmpty = (CurrentAmmo <= 0 && (!IsAkimbo() || LeftCurrentAmmo <= 0));
     const bool bBothClipsFull = (CurrentAmmo >= MaxAmmoInClip && (!IsAkimbo() || LeftCurrentAmmo >= MaxAmmoInClip));
 
     if (ReserveAmmo <= 0)
     {
-        if (bBothClipsEmpty && OwnerCharacter && OwnerCharacter->IsLocallyControlled())
+        if (bBothClipsEmpty)
         {
             OwnerCharacter->AutoSwapToAvailableWeapon();
         }
         return;
     }
 
-    if (bBothClipsFull || !IsEquipped() || bIsReloading || !OwnerCharacter || !OwnerCharacter->IsLocallyControlled())
+    if (bBothClipsFull)
     {
         return;
     }
@@ -1298,24 +1607,29 @@ void ABaseWeapon::Reload()
         return;
     }
 
-    GetWorldTimerManager().ClearTimer(ReloadTimerHandle);
+    World->GetTimerManager().ClearTimer(ReloadTimerHandle);
     bIsReloading = true;
     ForceStopFire();
 
-    const float FinalReloadTime = GetCalculatedReloadTime();
+    const float FinalReloadTime = FMath::Max(0.05f, GetCalculatedReloadTime());
     if (UAnimMontage* ReloadMontage = GetReloadMontage())
     {
-        const float PlayRate = (FinalReloadTime < ReloadMontage->GetPlayLength()) ? 2.0f : 1.0f;
+        const float MontageLen = ReloadMontage->GetPlayLength();
+        const float PlayRate = (MontageLen > 0.f) ? FMath::Clamp(MontageLen / FinalReloadTime, 0.5f, 4.0f) : 1.0f;
         OwnerCharacter->PlayAnimMontage(ReloadMontage, PlayRate);
     }
 
     ServerReload();
-    GetWorldTimerManager().SetTimer(ReloadTimerHandle, this, &ABaseWeapon::Local_ReloadComplete, FinalReloadTime, false);
+    World->GetTimerManager().SetTimer(ReloadTimerHandle, this, &ABaseWeapon::Local_ReloadComplete, FinalReloadTime, false);
 }
 
 void ABaseWeapon::ServerReload_Implementation()
 {
-    if (!OwnerCharacter || bIsReloading) return;
+    UWorld* World = GetWorld();
+    if (!World || !IsValid(OwnerCharacter) || bIsReloading)
+    {
+        return;
+    }
 
     const bool bBothClipsFull = (CurrentAmmo >= MaxAmmoInClip && (!IsAkimbo() || LeftCurrentAmmo >= MaxAmmoInClip));
     if (!OwnerCharacter->SetCanInteract() || !IsEquipped() || ReserveAmmo <= 0 || bBothClipsFull)
@@ -1332,12 +1646,13 @@ void ABaseWeapon::ServerReload_Implementation()
     MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, bIsReloading, this);
     ForceStopFire();
 
-    const float FinalReloadTime = GetCalculatedReloadTime();
+    const float FinalReloadTime = FMath::Max(0.05f, GetCalculatedReloadTime());
     if (OwnerCharacter->IsLocallyControlled())
     {
         if (UAnimMontage* ReloadMontage = GetReloadMontage())
         {
-            const float PlayRate = (FinalReloadTime < ReloadMontage->GetPlayLength()) ? 2.0f : 1.0f;
+            const float MontageLen = ReloadMontage->GetPlayLength();
+            const float PlayRate = (MontageLen > 0.f) ? FMath::Clamp(MontageLen / FinalReloadTime, 0.5f, 4.0f) : 1.0f;
             OwnerCharacter->PlayAnimMontage(ReloadMontage, PlayRate);
         }
     }
@@ -1351,21 +1666,37 @@ void ABaseWeapon::ServerReload_Implementation()
         OwnerCharacter->TriggerElectricCherry();
     }
 
-    GetWorldTimerManager().ClearTimer(ReloadTimerHandle);
-    GetWorldTimerManager().SetTimer(ReloadTimerHandle, this, &ABaseWeapon::Server_ReloadComplete, FinalReloadTime, false);
+    // لابردنی نیوەی پینگ (RTT/2) تا سێرڤەر و کڵایەنت نزیک لە هەمان کاتدا تەواو بن و Rubberband کەم ببێتەوە
+    float ServerReloadDelay = FinalReloadTime;
+    if (!OwnerCharacter->IsLocallyControlled())
+    {
+        if (const APlayerState* PS = OwnerCharacter->GetPlayerState())
+        {
+            const float HalfPingSec = FMath::Clamp(PS->GetPingInMilliseconds() * 0.0005f, 0.f, 0.15f);
+            ServerReloadDelay = FMath::Max(0.05f, FinalReloadTime - HalfPingSec);
+        }
+    }
+
+    World->GetTimerManager().ClearTimer(ReloadTimerHandle);
+    World->GetTimerManager().SetTimer(ReloadTimerHandle, this, &ABaseWeapon::Server_ReloadComplete, ServerReloadDelay, false);
 }
 
 void ABaseWeapon::Local_ReloadComplete()
 {
-    if (!OwnerCharacter || !OwnerCharacter->IsLocallyControlled()) return;
+    if (!bIsReloading || !IsValid(OwnerCharacter) || !OwnerCharacter->IsLocallyControlled()
+        || !IsEquipped() || OwnerCharacter->bIsDead)
+    {
+        return;
+    }
 
-    const int32 RightToMove = FMath::Min(MaxAmmoInClip - CurrentAmmo, ReserveAmmo);
+    const int32 SafeReserve = FMath::Max(0, ReserveAmmo);
+    const int32 RightToMove = FMath::Min(FMath::Max(0, MaxAmmoInClip - CurrentAmmo), SafeReserve);
     CurrentAmmo += RightToMove;
-    ReserveAmmo -= RightToMove;
+    ReserveAmmo = SafeReserve - RightToMove;
 
     if (IsAkimbo() && ReserveAmmo > 0)
     {
-        const int32 LeftToMove = FMath::Min(MaxAmmoInClip - LeftCurrentAmmo, ReserveAmmo);
+        const int32 LeftToMove = FMath::Min(FMath::Max(0, MaxAmmoInClip - LeftCurrentAmmo), ReserveAmmo);
         LeftCurrentAmmo += LeftToMove;
         ReserveAmmo -= LeftToMove;
     }
@@ -1375,49 +1706,94 @@ void ABaseWeapon::Local_ReloadComplete()
 
     if (IsAutomatic())
     {
-        if (OwnerCharacter->bIsFireButtonHold) StartFire();
-        if (IsAkimbo() && OwnerCharacter->bIsAimButtonHold) StartLeftFire();
+        if (OwnerCharacter->bIsFireButtonHold)
+        {
+            StartFire();
+        }
+        if (IsValid(this) && IsValid(OwnerCharacter) && IsEquipped() && !OwnerCharacter->bIsDead
+            && IsAkimbo() && OwnerCharacter->bIsAimButtonHold)
+        {
+            StartLeftFire();
+        }
     }
 }
 
 void ABaseWeapon::Server_ReloadComplete()
 {
-    if (!HasAuthority() || !bIsReloading || !OwnerCharacter) return;
+    if (!HasAuthority() || !bIsReloading)
+    {
+        return;
+    }
 
-    const int32 RightToMove = FMath::Min(MaxAmmoInClip - CurrentAmmo, ReserveAmmo);
+    if (!IsValid(OwnerCharacter))
+    {
+        if (UWorld* World = GetWorld())
+        {
+            World->GetTimerManager().ClearTimer(ReloadTimerHandle);
+        }
+        bIsReloading = false;
+        MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, bIsReloading, this);
+        return;
+    }
+
+    if (OwnerCharacter->bIsDead || !IsEquipped())
+    {
+        CancelReload();
+        return;
+    }
+
+    const int32 SafeReserve = FMath::Max(0, ReserveAmmo);
+    const int32 RightToMove = FMath::Min(FMath::Max(0, MaxAmmoInClip - CurrentAmmo), SafeReserve);
     CurrentAmmo += RightToMove;
-    ReserveAmmo -= RightToMove;
+    ReserveAmmo = SafeReserve - RightToMove;
 
-    FlushNetDormancy();
-
+    int32 LeftToMove = 0;
     if (IsAkimbo() && ReserveAmmo > 0)
     {
-        const int32 LeftToMove = FMath::Min(MaxAmmoInClip - LeftCurrentAmmo, ReserveAmmo);
+        LeftToMove = FMath::Min(FMath::Max(0, MaxAmmoInClip - LeftCurrentAmmo), ReserveAmmo);
         LeftCurrentAmmo += LeftToMove;
         ReserveAmmo -= LeftToMove;
     }
 
     bIsReloading = false;
 
-    MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, CurrentAmmo, this);
-    MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, LeftCurrentAmmo, this);
-    MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, ReserveAmmo, this);
+    if (RightToMove > 0)
+    {
+        MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, CurrentAmmo, this);
+    }
+    if (LeftToMove > 0)
+    {
+        MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, LeftCurrentAmmo, this);
+    }
+    if (RightToMove > 0 || LeftToMove > 0)
+    {
+        MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, ReserveAmmo, this);
+    }
     MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, bIsReloading, this);
 
-    if (OwnerCharacter)
+    ForceNetUpdate();
+
+    if (OwnerCharacter->IsLocallyControlled())
     {
-        if (OwnerCharacter->IsLocallyControlled())
+        OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+        if (IsAutomatic())
         {
-            OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
-            if (IsAutomatic())
+            if (OwnerCharacter->bIsFireButtonHold)
             {
-                if (OwnerCharacter->bIsFireButtonHold) StartFire();
-                if (IsAkimbo() && OwnerCharacter->bIsAimButtonHold) StartLeftFire();
+                StartFire();
+            }
+            if (IsValid(this) && IsValid(OwnerCharacter) && IsEquipped() && !OwnerCharacter->bIsDead
+                && IsAkimbo() && OwnerCharacter->bIsAimButtonHold)
+            {
+                StartLeftFire();
             }
         }
-        else
+    }
+    else
+    {
+        Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
+        if (GetNetMode() != NM_DedicatedServer)
         {
-            Client_ForceSyncAmmo(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
             OnRep_Reload();
         }
     }
@@ -1593,10 +1969,20 @@ bool ABaseWeapon::BuildServerProjectileLaunch(
     const FVector& CameraDirection,
     float MaxRange,
     FVector& OutSpawnLocation,
-    FVector& OutLaunchDirection) const
+    FVector& OutLaunchDirection,
+    bool bIsLeftHand) const
 {
     UWorld* World = GetWorld();
-    if (!World || !OwnerCharacter || !WeaponMesh)
+    if (!World || !IsValid(OwnerCharacter))
+    {
+        return false;
+    }
+
+    USkeletalMeshComponent* ActiveMesh = (bIsLeftHand && IsAkimbo() && IsValid(LeftWeaponMesh))
+        ? LeftWeaponMesh.Get()
+        : WeaponMesh.Get();
+
+    if (!IsValid(ActiveMesh))
     {
         return false;
     }
@@ -1608,36 +1994,52 @@ bool ABaseWeapon::BuildServerProjectileLaunch(
     }
 
     const FName MuzzleSocketName = CurrentWeaponData.MuzzleLocationName;
-    if (MuzzleSocketName.IsNone() || !WeaponMesh->DoesSocketExist(MuzzleSocketName))
+    if (MuzzleSocketName.IsNone() || !ActiveMesh->DoesSocketExist(MuzzleSocketName))
     {
-        UE_LOG(LogTemp, Error, TEXT("Launcher: Muzzle socket '%s' not found on WeaponMesh!"), *MuzzleSocketName.ToString());
+#if !UE_BUILD_SHIPPING
+        UE_LOG(LogTemp, Error, TEXT("Launcher: Muzzle socket '%s' not found on %s!"),
+            *MuzzleSocketName.ToString(), *GetNameSafe(ActiveMesh));
+#endif
         return false;
     }
 
-    const FVector MuzzleLocation = WeaponMesh->GetSocketLocation(MuzzleSocketName);
+    const FVector MuzzleLocation = ActiveMesh->GetSocketLocation(MuzzleSocketName);
 
-    FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(LauncherAimTrace), true);
+    // bTraceComplex = false بۆ پاراستنی CPUـی سێرڤەر، و ECC_Bullet تا لەگەڵ Hitscan یەک بێتەوە
+    FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(LauncherAimTrace), false);
     QueryParams.AddIgnoredActor(this);
     QueryParams.AddIgnoredActor(OwnerCharacter);
 
     // 1. Camera aim trace.
-    const FVector TraceEnd = CameraLocation + SafeCameraDirection * MaxRange;
+    const FVector TraceEnd = CameraLocation + (SafeCameraDirection * MaxRange);
     FHitResult AimHit;
     const bool bAimHit = World->LineTraceSingleByChannel(
         AimHit,
         CameraLocation,
         TraceEnd,
-        ECC_Visibility,
+        ECollisionChannel::ECC_Bullet,
         QueryParams
     );
 
     const FVector AimPoint = bAimHit ? AimHit.ImpactPoint : TraceEnd;
 
-    // 2. Aim from Muzzle to AimPoint.
-    OutLaunchDirection = (AimPoint - MuzzleLocation).GetSafeNormal();
-    if (OutLaunchDirection.IsNearlyZero())
+    // 2. Aim from Muzzle to AimPoint (ڕێگری لە شکاندنەوە بەرەو دواوە/بە لا کاتێک ئامانج نزیکترە لە دەمی چەک)
+    const double MuzzleDepth = FVector::DotProduct(MuzzleLocation - CameraLocation, SafeCameraDirection);
+    const double AimDepth = bAimHit
+        ? FVector::DotProduct(AimHit.ImpactPoint - CameraLocation, SafeCameraDirection)
+        : static_cast<double>(MaxRange);
+
+    if (AimDepth <= (MuzzleDepth + 25.0))
     {
         OutLaunchDirection = SafeCameraDirection;
+    }
+    else
+    {
+        OutLaunchDirection = (AimPoint - MuzzleLocation).GetSafeNormal();
+        if (OutLaunchDirection.IsNearlyZero() || FVector::DotProduct(OutLaunchDirection, SafeCameraDirection) <= 0.5)
+        {
+            OutLaunchDirection = SafeCameraDirection;
+        }
     }
 
     // 3. Check obstruction between Camera and Muzzle.
@@ -1655,14 +2057,25 @@ bool ABaseWeapon::BuildServerProjectileLaunch(
         CameraLocation,
         MuzzleLocation,
         FQuat::Identity,
-        ECC_Visibility,
+        ECollisionChannel::ECC_Bullet,
         ProjectileShape,
         QueryParams
     );
 
-    OutSpawnLocation = bMuzzleBlocked
-        ? (ObstructionHit.Location - CameraToMuzzle * 2.f)
-        : MuzzleLocation;
+    if (!bMuzzleBlocked)
+    {
+        OutSpawnLocation = MuzzleLocation;
+    }
+    else if (ObstructionHit.bStartPenetrating)
+    {
+        // ئەگەر هەر لە سەرەتاوە لە ناو دیوار یان ئۆبجێکتدا بێت، لە کامێرا دروست دەبێت نەک بڕواتە پشتەوە
+        OutSpawnLocation = CameraLocation;
+    }
+    else
+    {
+        const double SafeDistance = FMath::Max(0.0, static_cast<double>(ObstructionHit.Distance) - 2.0);
+        OutSpawnLocation = CameraLocation + (CameraToMuzzle * SafeDistance);
+    }
 
     return true;
 }

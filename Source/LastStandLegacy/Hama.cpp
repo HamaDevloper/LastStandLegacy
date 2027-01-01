@@ -609,19 +609,24 @@ void AHama::UpdateAimSnap(float DeltaTime)
 
 void AHama::OnInteractSphereBeginOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor, UPrimitiveComponent* OtherComp, int32 OtherBodyIndex, bool bFromSweep, const FHitResult& SweepResult)
 {
-    if (OtherActor && OtherActor != this && OtherActor->Implements<UInteractInterface>())
-    {
-        NearbyInteractables.Add(OtherActor);
+    if (!IsLocallyControlled() || !IsValid(OtherActor) || OtherActor == this) return;
+    if (!OtherActor->Implements<UInteractInterface>()) return;
 
-        if (!GetWorldTimerManager().IsTimerActive(InteractTimerHandle))
+    NearbyInteractables.Add(OtherActor);
+
+    if (UWorld* World = GetWorld())
+    {
+        if (!World->GetTimerManager().IsTimerActive(InteractTimerHandle))
         {
-            GetWorldTimerManager().SetTimer(InteractTimerHandle, this, &AHama::CheckForInteractables, 0.1f, true);
+            World->GetTimerManager().SetTimer(InteractTimerHandle, this, &AHama::CheckForInteractables, 0.1f, true);
         }
     }
 }
 
 void AHama::OnInteractSphereEndOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor, UPrimitiveComponent* OtherComp, int32 OtherBodyIndex)
 {
+    if (!IsLocallyControlled()) return;
+
     if (OtherActor && OtherActor != this && OtherActor->Implements<UInteractInterface>())
     {
         NearbyInteractables.Remove(OtherActor);
@@ -2686,7 +2691,6 @@ void AHama::EquipDownedWeapon()
 
     if (IsValid(CurrentWeapon))
     {
-        CurrentWeapon->SetWeaponNetActive(true);
         CurrentWeapon->EquipWeapon(this);
         CurrentWeapon->ResetDownedAmmo(bUsingFallbackInstance);
     }
@@ -2702,7 +2706,12 @@ void AHama::EquipDownedWeapon()
 
 void AHama::RestorePreDownWeapon()
 {
-    if (!HasAuthority()) return;
+    if (!HasAuthority() || bIsDead) return;
+
+    if (IsValid(ServerPendingWeapon))
+    {
+        ForceCancelSwapOnServer(true, true);
+    }
 
     ABaseWeapon* WeaponWhileDowned = CurrentWeapon;
     if (IsValid(WeaponWhileDowned))
@@ -2726,7 +2735,6 @@ void AHama::RestorePreDownWeapon()
 
     if (IsValid(CurrentWeapon))
     {
-        CurrentWeapon->SetWeaponNetActive(true);
         CurrentWeapon->EquipWeapon(this);
     }
 
