@@ -129,11 +129,7 @@ void AHama::EndPlay(const EEndPlayReason::Type EndPlayReason)
     if (World)
     {
         FTimerManager& TimerManager = World->GetTimerManager();
-        TimerManager.ClearTimer(CrossHairTimerHandle);
-        TimerManager.ClearTimer(InteractTimerHandle);
-        TimerManager.ClearTimer(DeathMachineTimerHandle);
         TimerManager.ClearTimer(SwapFailSafeHandle);
-        TimerManager.ClearTimer(PendingSwapCompleteTimerHandle);
         TimerManager.ClearTimer(DeferredStopSwapTimerHandle);
         TimerManager.ClearAllTimersForObject(this);
     }
@@ -362,9 +358,11 @@ void AHama::UnPossessed()
 
         if (UWorld* World = GetWorld())
         {
-            World->GetTimerManager().ClearTimer(DeathMachineTimerHandle);
-            World->GetTimerManager().ClearTimer(SwapFailSafeHandle);
-            World->GetTimerManager().ClearTimer(PendingSwapCompleteTimerHandle);
+            FTimerManager& TimerManager = World->GetTimerManager();
+            TimerManager.ClearTimer(DeathMachineTimerHandle);
+            TimerManager.ClearTimer(SwapFailSafeHandle);
+            TimerManager.ClearTimer(PendingSwapCompleteTimerHandle);
+            TimerManager.ClearTimer(DeferredStopSwapTimerHandle);
         }
     }
 
@@ -376,7 +374,6 @@ void AHama::UnPossessed()
         if (HasAuthority())
         {
             CurrentWeapon->SetWeaponNetActive(false);
-            CurrentWeapon->FlushNetDormancy();
         }
     }
 
@@ -389,6 +386,13 @@ void AHama::UnPossessed()
     bIsAimButtonHold = false;
     bFireActionUsedLeft = false;
     bAimActionUsedRight = false;
+    bIsJumpButtonHold = false;
+    bIsCrouchButtonHold = false;
+    bCanJumpSlide = false;
+    bHasPerformedDive = false;
+    bIsxButtonHolded = false;
+    bIsHoldedTrigger = false;
+    bIsCurrentlyReviving = false;
     bPendingPostSwapActions = false;
     ExpectedPostSwapWeapon.Reset();
     AwaitingConfirmWeapon.Reset();
@@ -446,15 +450,23 @@ void AHama::NotifyControllerChanged()
 
         bIsFireButtonHold = false;
         bIsAimButtonHold = false;
-        bFireActionUsedLeft = false; 
+        bFireActionUsedLeft = false;
         bAimActionUsedRight = false;
+        bIsJumpButtonHold = false;
+        bIsCrouchButtonHold = false;
+        bCanJumpSlide = false;
+        bHasPerformedDive = false;
+        bIsxButtonHolded = false;
+        bIsHoldedTrigger = false;
+        bIsCurrentlyReviving = false;
         bPendingPostSwapActions = false;
         ExpectedPostSwapWeapon.Reset();
+        AwaitingConfirmWeapon.Reset();
 
-        StopSnap(); 
+        StopSnap();
         if (IsValid(HamaComponent))
         {
-            HamaComponent->SetAiming(false); 
+            HamaComponent->SetAiming(false);
         }
 
         if (IsValid(OwnerController) && OwnerController->IsLocalController())
@@ -462,7 +474,7 @@ void AHama::NotifyControllerChanged()
             OnAim(false);
             ClearInteractFocus();
         }
-        SetActorTickEnabled(false);  
+        SetActorTickEnabled(false);
         NearbyInteractables.Empty();
 
         if (IsValid(CurrentWeapon))
@@ -824,6 +836,8 @@ void AHama::CrossHairTrace()
 
 void AHama::OnCrossHairTraceCompleted(const FTraceHandle& TraceHandle, FTraceDatum& TraceDatum)
 {
+    if (!IsLocallyControlled()) return;
+
     bool bHit = false;
 
     if (TraceDatum.OutHits.IsValidIndex(0))
@@ -1843,12 +1857,21 @@ void AHama::Server_SwapWeapon_Implementation(ABaseWeapon* NewWeapon)
     if (!World) return;
 
     const double Now = World->GetTimeSeconds();
-    if (LastServerSwapRequestTime >= 0.0 && (Now - LastServerSwapRequestTime < 0.03))
+    constexpr double BurstWindow = 0.15;
+    constexpr int32 MaxBurstRequests = 4;
+
+    if (SwapBurstWindowStart < 0.0 || (Now - SwapBurstWindowStart) >= BurstWindow)
     {
-        // تەنها داواکارییە دووبارە/جیتەرەکە پشتگوێ دەخەین تا Swapـە قبووڵکراوەکەی پێشتر تێکنەچێت
+        SwapBurstWindowStart = Now;
+        SwapRequestBurstCount = 0;
+    }
+
+    if (SwapRequestBurstCount >= MaxBurstRequests)
+    {
+        RejectSwapRequest(true);
         return;
     }
-    LastServerSwapRequestTime = Now;
+    ++SwapRequestBurstCount;
 
     if (NewWeapon == CurrentWeapon)
     {
@@ -1875,17 +1898,23 @@ void AHama::Server_SwapWeapon_Implementation(ABaseWeapon* NewWeapon)
         }
     }
 
+    const bool bWasAlreadySwapping = IsValid(ServerPendingWeapon);
+    const bool bShouldMulticastMontage = !bWasAlreadySwapping || LastServerSwapRequestTime < 0.0 || (Now - LastServerSwapRequestTime) >= 0.08;
+
     World->GetTimerManager().ClearTimer(PendingSwapCompleteTimerHandle);
     World->GetTimerManager().ClearTimer(DeferredStopSwapTimerHandle);
 
     ServerPendingWeapon = NewWeapon;
     ServerPendingSwapStartTime = Now;
-    // بەهای -1.0 تا YY-Cancelی خێرا تەنانەت لە سەرەتای یاریشدا (Now < 0.03s) بلۆک نەبێت
+    LastServerSwapRequestTime = Now;
     LastServerCancelSwapTime = -1.0;
 
     if (IsSprinting()) StopSprint();
 
-    Multicast_PlaySwapMontage(GetSwapPlayRate());
+    if (bShouldMulticastMontage)
+    {
+        Multicast_PlaySwapMontage(GetSwapPlayRate());
+    }
 }
 
 void AHama::RejectSwapRequest(bool bCancelActiveServerSwap)
@@ -3306,11 +3335,12 @@ void AHama::Look(const FInputActionValue& Value)
 {
     if (!OwnerController) return;
 
-    FVector2D lookVector = Value.Get<FVector2D>();
-    float ApplySensitivity = bIsAimButtonHold ? AimingSensitivity : NormalSensitivity;
+    const FVector2D LookVector = Value.Get<FVector2D>();
+    const bool bIsActuallyAiming = IsAiming();
+    const float ApplySensitivity = bIsActuallyAiming ? AimingSensitivity : NormalSensitivity;
 
-    AddControllerYawInput(lookVector.X * ApplySensitivity);
-    AddControllerPitchInput(lookVector.Y * ApplySensitivity);
+    AddControllerYawInput(LookVector.X * ApplySensitivity);
+    AddControllerPitchInput(LookVector.Y * ApplySensitivity);
 }
 
 void AHama::JumpActionPressed()
@@ -3948,11 +3978,28 @@ void AHama::OnPlayerRevived()
 
 void AHama::HandleDeath()
 {
-    if (!HasAuthority()) return;
+    if (!HasAuthority() || bDeathCleanupHandled) return;
+    bDeathCleanupHandled = true;
 
-    GetWorldTimerManager().ClearTimer(CrossHairTimerHandle);
-    GetWorldTimerManager().ClearTimer(PerkDrinkTimerHandle);
-    GetWorldTimerManager().ClearTimer(InteractTimerHandle);
+    if (!bIsDead)
+    {
+        bIsDead = true;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDead, this);
+    }
+
+    ForceCancelSwapOnServer(true, true);
+
+    if (UWorld* World = GetWorld())
+    {
+        FTimerManager& TimerManager = World->GetTimerManager();
+        TimerManager.ClearTimer(CrossHairTimerHandle);
+        TimerManager.ClearTimer(PerkDrinkTimerHandle);
+        TimerManager.ClearTimer(InteractTimerHandle);
+        TimerManager.ClearTimer(DeathMachineTimerHandle);
+        TimerManager.ClearTimer(SwapFailSafeHandle);
+        TimerManager.ClearTimer(PendingSwapCompleteTimerHandle);
+        TimerManager.ClearTimer(DeferredStopSwapTimerHandle);
+    }
 
     ClearAllReviveTimers();
 
@@ -3964,6 +4011,7 @@ void AHama::HandleDeath()
     if (IsLocallyControlled())
     {
         SetEagleEyeOutlineEnabled(false);
+        OnPerksChangedEvent.ExecuteIfBound(OwnedPerks);
     }
 
     if (PerkBottleMesh)
@@ -3972,32 +4020,92 @@ void AHama::HandleDeath()
         PerkBottleMesh->SetStaticMesh(nullptr);
     }
 
-    bIsDead = true;
-    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDead, this);
+    ABaseWeapon* OldCurrentWeapon = CurrentWeapon;
+    ABaseWeapon* DeathMachineToDestroy = ActiveDeathMachine;
+    ABaseWeapon* ThirdToDestroy = ThirdWeapon;
 
-    if (IsValid(ThirdWeapon) && CurrentWeapon == ThirdWeapon)
+    const bool bHadDeathMachine = bIsDeathMachineActive
+        || bIsEndingDeathMachine
+        || IsValid(DeathMachineToDestroy)
+        || PreDeathMachineWeapon != nullptr;
+
+    if (bHadDeathMachine)
     {
-        CurrentWeapon = IsValid(PrimaryWeapon) ? PrimaryWeapon : SecondaryWeapon;
+        ActiveDeathMachine = nullptr;
 
-        if (CurrentWeapon)
-        {
-            CurrentWeapon->SetActorHiddenInGame(false);
-            CurrentWeapon->EquipWeapon(this);
-        }
-        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
+        bIsDeathMachineActive = false;
+        bIsEndingDeathMachine = false;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDeathMachineActive, this);
 
-        if (GetNetMode() != NM_DedicatedServer)
-        {
-            OnRep_CurrentWeapon(ThirdWeapon);
-        }
+        PreDeathMachineWeapon = nullptr;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, PreDeathMachineWeapon, this);
     }
 
-    if (IsValid(ThirdWeapon))
+    if (ThirdWeapon != nullptr)
     {
-        ThirdWeapon->Destroy();
         ThirdWeapon = nullptr;
         MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ThirdWeapon, this);
     }
+
+    if (CurrentWeapon != nullptr)
+    {
+        CurrentWeapon = nullptr;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
+    }
+
+    OnRep_CurrentWeapon(OldCurrentWeapon);
+
+    auto PutWeaponToSleep = [this, DeathMachineToDestroy, ThirdToDestroy](ABaseWeapon* Weapon)
+        {
+            if (!IsValid(Weapon) || Weapon == DeathMachineToDestroy || Weapon == ThirdToDestroy)
+            {
+                return;
+            }
+            Weapon->ForceStopFire();
+            Weapon->CancelBoltCycle(true);
+            if (Weapon->IsReloading())
+            {
+                Weapon->CancelReload();
+            }
+            Weapon->SetActorHiddenInGame(true);
+            if (Weapon->LeftWeaponMesh)
+            {
+                Weapon->LeftWeaponMesh->SetHiddenInGame(true);
+            }
+            Weapon->SetActorEnableCollision(false);
+            Weapon->SetWeaponNetActive(false);
+        };
+
+    PutWeaponToSleep(OldCurrentWeapon);
+    PutWeaponToSleep(PrimaryWeapon);
+    PutWeaponToSleep(SecondaryWeapon);
+
+    if (IsValid(ThirdToDestroy)
+        && ThirdToDestroy != PrimaryWeapon
+        && ThirdToDestroy != SecondaryWeapon
+        && ThirdToDestroy != DownedWeaponInstance)
+    {
+        ThirdToDestroy->OnAmmoChanged.Unbind();
+        ThirdToDestroy->OnWeaponDataInitialized.RemoveAll(this);
+        ThirdToDestroy->ForceStopFire();
+        ThirdToDestroy->CancelReload();
+        ThirdToDestroy->Destroy();
+    }
+
+    if (IsValid(DeathMachineToDestroy)
+        && DeathMachineToDestroy != ThirdToDestroy
+        && DeathMachineToDestroy != PrimaryWeapon
+        && DeathMachineToDestroy != SecondaryWeapon
+        && DeathMachineToDestroy != DownedWeaponInstance)
+    {
+        DeathMachineToDestroy->OnAmmoChanged.Unbind();
+        DeathMachineToDestroy->OnWeaponDataInitialized.RemoveAll(this);
+        DeathMachineToDestroy->ForceStopFire();
+        DeathMachineToDestroy->CancelReload();
+        DeathMachineToDestroy->Destroy();
+    }
+
+    ForceNetUpdate();
 }
 
 void AHama::Multicast_PlayDrinkPerkAnimation_Implementation(ABasePerk* TargetPerk)
@@ -4082,42 +4190,41 @@ void AHama::OnRep_OwnedPerks()
 
 float AHama::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser)
 {
-    if (!HasAuthority() || bIsDead) return 0.f;
+    if (!HasAuthority() || bIsDead || IsDowned()) return 0.f;
+    if (HealthComponent && HealthComponent->IsInvulnerable()) return 0.f;
 
     float AppliedDamage = Super::TakeDamage(DamageAmount, DamageEvent, EventInstigator, DamageCauser);
+    if (AppliedDamage <= 0.f) return 0.f;
 
-    if (AppliedDamage > 0.f && !IsDowned())
+    if (UGobbleGumComponent* GumComp = GetGobbleGumComponent())
     {
-        if (UGobbleGumComponent* GumComp = GetGobbleGumComponent())
+        if (GumComp->IsMoneyShieldActive())
         {
-            if (GumComp->IsMoneyShieldActive())
+            if (AHamaPlayerState* PS = GetPlayerState<AHamaPlayerState>())
             {
-                if (AHamaPlayerState* PS = GetPlayerState<AHamaPlayerState>())
+                const float PointsPerDamage = 15.0f;
+                const int32 MinCostPerHit = 150;
+                const int32 MaxCostPerHit = 500;
+                const int32 CurrentMoney = PS->GetPoints();
+
+                if (CurrentMoney > 0)
                 {
-                    const float PointsPerDamage = 15.0f;
-                    const int32 MinCostPerHit = 150;
-                    const int32 MaxCostPerHit = 500;
-                    const int32 CurrentMoney = PS->GetPoints();
+                    const int32 RequiredMoney = FMath::Clamp(
+                        FMath::CeilToInt(AppliedDamage * PointsPerDamage),
+                        MinCostPerHit,
+                        MaxCostPerHit
+                    );
 
-                    if (CurrentMoney > 0)
+                    if (CurrentMoney >= RequiredMoney)
                     {
-                        const int32 RequiredMoney = FMath::Clamp(
-                            FMath::CeilToInt(AppliedDamage * PointsPerDamage),
-                            MinCostPerHit,
-                            MaxCostPerHit
-                        );
-
-                        if (CurrentMoney >= RequiredMoney)
-                        {
-                            PS->RemovePoints(RequiredMoney);
-                            AppliedDamage = 0.f;
-                        }
-                        else
-                        {
-                            const float AbsorbedDamage = static_cast<float>(CurrentMoney) / PointsPerDamage;
-                            PS->RemovePoints(CurrentMoney);
-                            AppliedDamage = FMath::Max(0.f, AppliedDamage - AbsorbedDamage);
-                        }
+                        PS->RemovePoints(RequiredMoney);
+                        AppliedDamage = 0.f;
+                    }
+                    else
+                    {
+                        const float AbsorbedDamage = static_cast<float>(CurrentMoney) / PointsPerDamage;
+                        PS->RemovePoints(CurrentMoney);
+                        AppliedDamage = FMath::Max(0.f, AppliedDamage - AbsorbedDamage);
                     }
                 }
             }
@@ -4126,11 +4233,12 @@ float AHama::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent, ACo
 
     if (HealthComponent && AppliedDamage > 0.f)
     {
-        HealthComponent->ApplyDamage(AppliedDamage, DamageCauser);
-
-        if (!bIsDead && !IsDowned())
+        if (HealthComponent->ApplyDamage(AppliedDamage, DamageCauser))
         {
-            OnServerDamageTaken.Broadcast(AppliedDamage, DamageCauser);
+            if (!bIsDead && !IsDowned())
+            {
+                OnServerDamageTaken.Broadcast(AppliedDamage, DamageCauser);
+            }
         }
     }
 
@@ -5003,6 +5111,9 @@ void AHama::ProcessBufferedInputs()
 
 void AHama::SetIsDead(bool bNewIsDead)
 {
+    if (!HasAuthority()) return;
+    if (bIsDead == bNewIsDead) return;
+
     bIsDead = bNewIsDead;
     MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDead, this);
 }

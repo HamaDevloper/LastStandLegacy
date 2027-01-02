@@ -469,7 +469,7 @@ private:
 public:
     void StopSprint();
     bool IsSprinting() const { return HamaComponent && HamaComponent->IsSprinting(); }
-    bool IsAiming() const { return HamaComponent && HamaComponent->IsAiming(); }
+    FORCEINLINE bool IsAiming() const { return HamaComponent && HamaComponent->IsAiming(); }
     FORCEINLINE ABaseWeapon* GetCurrentWeapon() const { return CurrentWeapon; }
     FORCEINLINE bool GetDeathMachine() const { return bIsDeathMachineActive; }
     FORCEINLINE UThrowableComponent* GetThrowableComponent() const { return ThrowableComponent; }
@@ -834,4 +834,9 @@ public:
     bool CanPerformReviveState() const;
 
     TWeakObjectPtr<ABaseWeapon> AwaitingConfirmWeapon;
+
+private:
+    bool bDeathCleanupHandled = false;
+    double SwapBurstWindowStart = -1.0;
+    int32 SwapRequestBurstCount = 0;
 };

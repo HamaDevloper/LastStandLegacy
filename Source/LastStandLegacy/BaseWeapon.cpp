@@ -165,9 +165,10 @@ void ABaseWeapon::InitializeWeaponData()
         if (bIsDedicatedServer && CurrentWeaponData.bIsProjectileWeapon)
         {
             WeaponMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+            WeaponMesh->SetComponentTickEnabled(true);
         }
 
-        if (!bIsDedicatedServer && LeftWeaponMesh)
+        if (LeftWeaponMesh)
         {
             if (CurrentWeaponData.bIsAkimbo && Mesh)
             {
@@ -175,12 +176,23 @@ void ABaseWeapon::InitializeWeaponData()
                 {
                     LeftWeaponMesh->SetSkeletalMeshAsset(Mesh);
                 }
-                LeftWeaponMesh->SetHiddenInGame(IsHidden());
+
+                if (bIsDedicatedServer)
+                {
+                    LeftWeaponMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+                    LeftWeaponMesh->SetComponentTickEnabled(true);
+                    LeftWeaponMesh->SetHiddenInGame(true);
+                }
+                else
+                {
+                    LeftWeaponMesh->SetHiddenInGame(IsHidden());
+                }
             }
             else
             {
                 LeftWeaponMesh->SetSkeletalMeshAsset(nullptr);
                 LeftWeaponMesh->SetHiddenInGame(true);
+                LeftWeaponMesh->SetComponentTickEnabled(false);
             }
         }
     }
@@ -455,8 +467,17 @@ void ABaseWeapon::StopFire()
     }
 
     CurrentBurstShotsLeft = 0;
-    ShotsFiredInBurst = 0;
-    GetWorldTimerManager().ClearTimer(FireTimerHandle);
+
+    if (UWorld* World = GetWorld())
+    {
+        FTimerManager& TimerManager = World->GetTimerManager();
+        TimerManager.ClearTimer(FireTimerHandle);
+
+        if (!TimerManager.IsTimerActive(LeftFireTimerHandle))
+        {
+            ShotsFiredInBurst = 0;
+        }
+    }
 }
 
 void ABaseWeapon::StopLeftFire()
@@ -1171,13 +1192,14 @@ void ABaseWeapon::PlayBoltCycleMontage()
         return;
     }
 
-    // دەرهێنانی کاتی لە ADS بێ دەستکاریکردنی bIsAimButtonHold (تەنها بۆ یاریزانی ناوخۆیی)
     if (OwnerCharacter->IsLocallyControlled()
         && CurrentWeaponData.bUnscopeDuringBolt
         && IsValid(HamaComponent)
         && HamaComponent->IsAiming())
     {
+        OwnerCharacter->StopSnap();
         HamaComponent->SetAiming(false);
+        OwnerCharacter->OnAim(false);
     }
 
     const float EffectiveFireRate = FMath::Max(0.15f, GetEffectiveFireRate());
@@ -1219,11 +1241,16 @@ void ABaseWeapon::FinishBoltCycle()
     }
 
     if (bIsReloading
+        || IsAkimbo()
         || OwnerCharacter->bIsDead
         || OwnerCharacter->IsDowned()
         || OwnerCharacter->IsSwappingWeapon()
         || OwnerCharacter->IsDrinkingPerk()
-        || OwnerCharacter->IsBrawlerModeActive())
+        || OwnerCharacter->IsBrawlerModeActive()
+        || OwnerCharacter->IsSliding()
+        || OwnerCharacter->IsDiving()
+        || OwnerCharacter->IsMeleeing()
+        || OwnerCharacter->IsRevivingSomeone())
     {
         return;
     }
@@ -1235,6 +1262,7 @@ void ABaseWeapon::FinishBoltCycle()
         && IsValid(HamaComponent))
     {
         HamaComponent->SetAiming(true);
+        OwnerCharacter->OnAim(true);
     }
 }
 

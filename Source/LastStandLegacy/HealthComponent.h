@@ -29,7 +29,7 @@ public:
     FOnDeathSignature OnDeath;
     FOnPrePlayerDowned OnPrePlayerDowned;
 
-    void ApplyDamage(float Amount, AActor* DamageCauser);
+    bool ApplyDamage(float Amount, AActor* DamageCauser);
     void UpgradeHealth(float Amount);
     void DownPlayer();
     void Revive();
@@ -112,7 +112,11 @@ protected:
     void OnRep_IsBeingRevived();
 
     void RegenerateHealth();
-    float GetServerTime() const;
+    double GetServerTime() const;
+
+protected:
+    UPROPERTY(EditDefaultsOnly, Category = "Health", meta = (ClampMin = "0.01", ClampMax = "1.0"))
+    float HealPercentPerTick = 0.05f;
 
 private:
     UPROPERTY()
@@ -139,4 +143,8 @@ protected:
 
 public:
     void RestoreHealthFromRewind(float TargetHealth);
+
+    bool IsInvulnerable() const;
+
+    void SetCurrentHealthInternal(float NewHealth, bool bStopRegenIfFull = true);
 };

@@ -65,7 +65,7 @@ void UHealthComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
     DOREPLIFETIME_WITH_PARAMS_FAST(UHealthComponent, MaxHealth, OwnerParams);
 }
 
-float UHealthComponent::GetServerTime() const
+double UHealthComponent::GetServerTime() const
 {
     if (const UWorld* World = GetWorld())
     {
@@ -75,7 +75,7 @@ float UHealthComponent::GetServerTime() const
         }
         return World->GetTimeSeconds();
     }
-    return 0.0f;
+    return 0.0;
 }
 
 float UHealthComponent::GetBleedOutPercent() const
@@ -143,7 +143,7 @@ void UHealthComponent::OnRep_IsDowned()
 
 void UHealthComponent::OnRep_IsBeingRevived()
 {
-    const bool bIsRevivingOthers = OwnerCharacter ? (OwnerCharacter->ReviveTotalDuration > 0.0f && OwnerCharacter->ReviveEndTime > 0.0f) : false;
+    const bool bIsRevivingOthers = OwnerCharacter ? OwnerCharacter->IsRevivingSomeone() : false;
     OnReviveStateChanged.Broadcast(bIsBeingRevived, bIsRevivingOthers);
 }
 
@@ -278,57 +278,80 @@ void UHealthComponent::UpgradeHealth(float Amount)
     }
 }
 
-void UHealthComponent::ApplyDamage(float Amount, AActor* DamageCauser)
+bool UHealthComponent::IsInvulnerable() const
+{
+    return NoDamageEndTime > 0.0 && GetServerTime() < NoDamageEndTime;
+}
+
+void UHealthComponent::SetCurrentHealthInternal(float NewHealth, bool bStopRegenIfFull)
+{
+    const float OldHealth = CurrentHealth;
+    const float ClampedHealth = FMath::Clamp(NewHealth, 0.0f, MaxHealth);
+
+    if (bStopRegenIfFull && ClampedHealth >= MaxHealth)
+    {
+        if (UWorld* World = GetWorld())
+        {
+            World->GetTimerManager().ClearTimer(RegenerateHealthTimer);
+        }
+    }
+
+    if (FMath::IsNearlyEqual(OldHealth, ClampedHealth))
+    {
+        return;
+    }
+
+    CurrentHealth = ClampedHealth;
+    MARK_PROPERTY_DIRTY_FROM_NAME(UHealthComponent, CurrentHealth, this);
+
+    if (OwnerCharacter && OwnerCharacter->IsLocallyControlled() && OwnerCharacter->GetNetMode() != NM_DedicatedServer)
+    {
+        OnRep_CurrentHealth(OldHealth);
+    }
+}
+
+bool UHealthComponent::ApplyDamage(float Amount, AActor* DamageCauser)
 {
     if (Amount <= 0.0f || !GetOwner() || !GetOwner()->HasAuthority() || bIsDowned || (OwnerCharacter && OwnerCharacter->bIsDead))
     {
-        return;
+        return false;
     }
 
-    if (NoDamageEndTime > 0.0f && GetServerTime() < NoDamageEndTime)
+    if (IsInvulnerable())
     {
-        return;
+        return false;
     }
 
     UWorld* World = GetWorld();
-    if (!World) return;
+    if (!World) return false;
 
     World->GetTimerManager().ClearTimer(RegenerateHealthTimer);
 
-    const float OldHealth = CurrentHealth;
-    const float NewHealth = FMath::Clamp(CurrentHealth - Amount, 0.0f, MaxHealth);
-
-    if (!FMath::IsNearlyEqual(OldHealth, NewHealth))
-    {
-        CurrentHealth = NewHealth;
-        MARK_PROPERTY_DIRTY_FROM_NAME(UHealthComponent, CurrentHealth, this);
-
-        if (OwnerCharacter && OwnerCharacter->IsLocallyControlled() && OwnerCharacter->GetNetMode() != NM_DedicatedServer)
-        {
-            OnRep_CurrentHealth(OldHealth);
-        }
-    }
+    SetCurrentHealthInternal(CurrentHealth - Amount, false);
 
     if (CurrentHealth <= 0.0f)
     {
         if (OnPrePlayerDowned.IsBound() && OnPrePlayerDowned.Execute())
         {
-            return;
+            return true;
         }
 
         DownPlayer();
     }
     else
     {
+        const float SafeTick = FMath::Max(0.05f, HealthTickGenerate);
         World->GetTimerManager().SetTimer(
             RegenerateHealthTimer,
             this,
             &UHealthComponent::RegenerateHealth,
-            HealthTickGenerate,
+            SafeTick,
             true,
             HealthGenerateDelay
         );
     }
+
+    return true;
 }
 
 void UHealthComponent::RegenerateHealth()
@@ -344,29 +367,8 @@ void UHealthComponent::RegenerateHealth()
         return;
     }
 
-    const float OldHealth = CurrentHealth;
-    const float HealAmountPerTick = MaxHealth / 20.0f;
-    float NewHealth = FMath::Min(CurrentHealth + HealAmountPerTick, MaxHealth);
-
-    if (NewHealth >= MaxHealth)
-    {
-        NewHealth = MaxHealth;
-        if (UWorld* World = GetWorld())
-        {
-            World->GetTimerManager().ClearTimer(RegenerateHealthTimer);
-        }
-    }
-
-    if (!FMath::IsNearlyEqual(OldHealth, NewHealth))
-    {
-        CurrentHealth = NewHealth;
-        MARK_PROPERTY_DIRTY_FROM_NAME(UHealthComponent, CurrentHealth, this);
-
-        if (OwnerCharacter && OwnerCharacter->IsLocallyControlled() && OwnerCharacter->GetNetMode() != NM_DedicatedServer)
-        {
-            OnRep_CurrentHealth(OldHealth);
-        }
-    }
+    const float HealAmountPerTick = MaxHealth * HealPercentPerTick;
+    SetCurrentHealthInternal(CurrentHealth + HealAmountPerTick, true);
 }
 
 void UHealthComponent::GrantNoDamage(float Duration)
@@ -606,9 +608,9 @@ void UHealthComponent::Revive()
     bIsDowned = false;
     MARK_PROPERTY_DIRTY_FROM_NAME(UHealthComponent, bIsDowned, this);
 
-    if (BleedOutEndTime != 0.0f)
+    if (BleedOutEndTime != 0.0)
     {
-        BleedOutEndTime = 0.0f;
+        BleedOutEndTime = 0.0;
         MARK_PROPERTY_DIRTY_FROM_NAME(UHealthComponent, BleedOutEndTime, this);
     }
     if (PausedBleedOutRemaining != 0.0f)
@@ -616,6 +618,9 @@ void UHealthComponent::Revive()
         PausedBleedOutRemaining = 0.0f;
         MARK_PROPERTY_DIRTY_FROM_NAME(UHealthComponent, PausedBleedOutRemaining, this);
     }
+
+    // پێش Broadcastـەکان تا هەر کۆدێک لەسەر Host/Solo خوێن دەخوێنێتەوە، MaxHealth ببینێت نەک 0
+    SetCurrentHealthInternal(MaxHealth, true);
 
     SetBeingRevived(false, nullptr, 0.0f, true);
 
@@ -631,17 +636,9 @@ void UHealthComponent::Revive()
         OwnerCharacter->OnPlayerRevived();
     }
 
-    const float OldHealth = CurrentHealth;
-    if (!FMath::IsNearlyEqual(OldHealth, MaxHealth))
-    {
-        CurrentHealth = MaxHealth;
-        MARK_PROPERTY_DIRTY_FROM_NAME(UHealthComponent, CurrentHealth, this);
-    }
-
     if (OwnerCharacter && OwnerCharacter->IsLocallyControlled() && OwnerCharacter->GetNetMode() != NM_DedicatedServer)
     {
         OwnerCharacter->HandleDownedStateClient(false);
-        OnRep_CurrentHealth(OldHealth);
     }
 }
 
@@ -652,7 +649,9 @@ void UHealthComponent::HandlePlayerDeath()
         return;
     }
 
-    if (bIsBeingRevived && CurrentReviver.IsValid() && !CurrentReviver->bIsDead)
+    // ڕێگری لە نەمری ئەگەر DownTimerHandle بە ڕیس کۆندیشن کار بکات لە کاتی ڕیڤایڤی تێکچوودا
+    if (bIsBeingRevived && CurrentReviver.IsValid() && !CurrentReviver->bIsDead
+        && (CurrentReviver == OwnerCharacter || (CurrentReviver->IsRevivingSomeone() && !CurrentReviver->IsDowned())))
     {
         return;
     }
@@ -660,7 +659,7 @@ void UHealthComponent::HandlePlayerDeath()
     const bool bWasBeingRevived = bIsBeingRevived;
     const bool bWasDowned = bIsDowned;
 
-    // ڕاستەوخۆ دۆخی ڕیڤایڤ، بلیدئاوت و داون پاک دەکەینەوە بێ بانگکردنی SetBeingRevived (ڕێگری لە recursion و تایمەری بێ‌سوود)
+    // ڕاستەوخۆ دۆخی ڕیڤایڤ، بلیدئاوت و داون پاک دەکەینەوە بێ بانگکردنی SetBeingRevived (ڕێگری لە recursion)
     if (bIsBeingRevived)
     {
         bIsBeingRevived = false;
@@ -673,9 +672,9 @@ void UHealthComponent::HandlePlayerDeath()
         SavedReviveProgress = 0.0f;
         MARK_PROPERTY_DIRTY_FROM_NAME(UHealthComponent, SavedReviveProgress, this);
     }
-    if (ReviveStateChangeTime != 0.0f)
+    if (ReviveStateChangeTime != 0.0)
     {
-        ReviveStateChangeTime = 0.0f;
+        ReviveStateChangeTime = 0.0;
         MARK_PROPERTY_DIRTY_FROM_NAME(UHealthComponent, ReviveStateChangeTime, this);
     }
     if (ActiveReviveRate != 0.0f)
@@ -683,9 +682,9 @@ void UHealthComponent::HandlePlayerDeath()
         ActiveReviveRate = 0.0f;
         MARK_PROPERTY_DIRTY_FROM_NAME(UHealthComponent, ActiveReviveRate, this);
     }
-    if (BleedOutEndTime != 0.0f)
+    if (BleedOutEndTime != 0.0)
     {
-        BleedOutEndTime = 0.0f;
+        BleedOutEndTime = 0.0;
         MARK_PROPERTY_DIRTY_FROM_NAME(UHealthComponent, BleedOutEndTime, this);
     }
     if (PausedBleedOutRemaining != 0.0f)
@@ -717,17 +716,7 @@ void UHealthComponent::HandlePlayerDeath()
         }
     }
 
-    if (CurrentHealth != 0.0f)
-    {
-        const float OldHealth = CurrentHealth;
-        CurrentHealth = 0.0f;
-        MARK_PROPERTY_DIRTY_FROM_NAME(UHealthComponent, CurrentHealth, this);
-
-        if (OwnerCharacter->IsLocallyControlled() && OwnerCharacter->GetNetMode() != NM_DedicatedServer)
-        {
-            OnRep_CurrentHealth(OldHealth);
-        }
-    }
+    SetCurrentHealthInternal(0.0f, false);
 
     // دەبێت پێش OnDownStateChanged.Broadcast(false) بێت تا RestorePreDownWeapon لە مردندا کار نەکات
     OwnerCharacter->SetIsDead(true);
