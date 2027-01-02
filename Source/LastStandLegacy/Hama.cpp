@@ -11,12 +11,9 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
-#include "Kismet/KismetSystemLibrary.h"
-#include "EngineUtils.h"
 #include "Engine/StreamableManager.h"
 #include "Engine/AssetManager.h"
 #include "Zombie.h"
-#include "Engine/StaticMeshActor.h"
 #include "Components/StaticMeshComponent.h"
 #include "BasePerk.h"
 #include "InteractInterface.h" 
@@ -26,7 +23,6 @@
 #include "ZombieDirectorSubsystem.h"
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraComponent.h"
-#include "Engine/OverlapResult.h"
 #include "Kismet/GameplayStatics.h"
 #include "GobbleGumComponent.h"
 #include "TaskComponent.h"
@@ -138,6 +134,7 @@ void AHama::EndPlay(const EEndPlayReason::Type EndPlayReason)
         TimerManager.ClearTimer(DeathMachineTimerHandle);
         TimerManager.ClearTimer(SwapFailSafeHandle);
         TimerManager.ClearTimer(PendingSwapCompleteTimerHandle);
+        TimerManager.ClearTimer(DeferredStopSwapTimerHandle);
         TimerManager.ClearAllTimersForObject(this);
     }
 
@@ -354,6 +351,7 @@ void AHama::UnPossessed()
 {
     if (HasAuthority())
     {
+        ClearAllReviveTimers();
         ForceCancelSwapOnServer(true, true);
         ForceRemoveDeathMachineImmediate();
 
@@ -374,6 +372,7 @@ void AHama::UnPossessed()
     {
         CurrentWeapon->ForceStopFire();
         CurrentWeapon->CancelReload();
+        CurrentWeapon->CancelBoltCycle(true);
         if (HasAuthority())
         {
             CurrentWeapon->SetWeaponNetActive(false);
@@ -388,8 +387,17 @@ void AHama::UnPossessed()
 
     bIsFireButtonHold = false;
     bIsAimButtonHold = false;
+    bFireActionUsedLeft = false;
+    bAimActionUsedRight = false;
     bPendingPostSwapActions = false;
     ExpectedPostSwapWeapon.Reset();
+    AwaitingConfirmWeapon.Reset();
+
+    StopSnap();
+    if (IsValid(HamaComponent))
+    {
+        HamaComponent->SetAiming(false);
+    }
 
     if (UWorld* World = GetWorld())
     {
@@ -403,6 +411,14 @@ void AHama::UnPossessed()
         MoveComp->ClearAccumulatedForces();
         MoveComp->ResetMovementFlags();
     }
+
+    if (IsLocallyControlled())
+    {
+        OnAim(false);
+        ClearInteractFocus();
+    }
+    SetActorTickEnabled(false);
+    NearbyInteractables.Empty();
 
     ConsumeMovementInputVector();
 
@@ -430,8 +446,24 @@ void AHama::NotifyControllerChanged()
 
         bIsFireButtonHold = false;
         bIsAimButtonHold = false;
+        bFireActionUsedLeft = false; 
+        bAimActionUsedRight = false;
         bPendingPostSwapActions = false;
         ExpectedPostSwapWeapon.Reset();
+
+        StopSnap(); 
+        if (IsValid(HamaComponent))
+        {
+            HamaComponent->SetAiming(false); 
+        }
+
+        if (IsValid(OwnerController) && OwnerController->IsLocalController())
+        {
+            OnAim(false);
+            ClearInteractFocus();
+        }
+        SetActorTickEnabled(false);  
+        NearbyInteractables.Empty();
 
         if (IsValid(CurrentWeapon))
         {
@@ -439,6 +471,7 @@ void AHama::NotifyControllerChanged()
             CurrentWeapon->OnWeaponDataInitialized.RemoveAll(this);
             CurrentWeapon->ForceStopFire();
             CurrentWeapon->CancelReload();
+            CurrentWeapon->CancelBoltCycle(true);
         }
 
         if (IsValid(PendingWeaponForSwap) && PendingWeaponForSwap != CurrentWeapon)
@@ -463,29 +496,36 @@ void AHama::NotifyControllerChanged()
                 AnimInstance->Montage_Stop(0.1f, SwapWeaponMontage);
             }
         }
+
+        OwnerController = nullptr;
     }
-    else if (IsLocallyControlled() && IsValid(CurrentWeapon))
+    else
     {
-        CurrentWeapon->UpdateCachedReferences();
+        OwnerController = Cast<AHamaPlayerController>(GetController());
 
-        CurrentWeapon->OnWeaponDataInitialized.RemoveAll(this);
-        if (!CurrentWeapon->IsDataInitialized())
+        if (IsLocallyControlled() && IsValid(CurrentWeapon))
         {
-            CurrentWeapon->OnWeaponDataInitialized.AddUObject(this, &AHama::UpdateAnimInstanceWeapon);
-        }
-        else
-        {
-            UpdateAnimInstanceWeapon();
-        }
+            CurrentWeapon->UpdateCachedReferences();
 
-        UpdateWeaponVisibility();
+            CurrentWeapon->OnWeaponDataInitialized.RemoveAll(this);
+            if (!CurrentWeapon->IsDataInitialized())
+            {
+                CurrentWeapon->OnWeaponDataInitialized.AddUObject(this, &AHama::UpdateAnimInstanceWeapon);
+            }
+            else
+            {
+                UpdateAnimInstanceWeapon();
+            }
 
-        CurrentWeapon->OnAmmoChanged.BindUObject(this, &AHama::HandleAmmoChanged);
-        HandleAmmoChanged(
-            CurrentWeapon->GetCurrentAmmo(),
-            CurrentWeapon->GetLeftCurrentAmmo(),
-            CurrentWeapon->GetReserveAmmo()
-        );
+            UpdateWeaponVisibility();
+
+            CurrentWeapon->OnAmmoChanged.BindUObject(this, &AHama::HandleAmmoChanged);
+            HandleAmmoChanged(
+                CurrentWeapon->GetCurrentAmmo(),
+                CurrentWeapon->GetLeftCurrentAmmo(),
+                CurrentWeapon->GetReserveAmmo()
+            );
+        }
     }
 }
 
@@ -998,6 +1038,38 @@ TArray<TSubclassOf<ABaseWeapon>> AHama::GetOwnedWeaponClasses() const
     return OwnedClasses;
 }
 
+void AHama::ResumeHeldFire()
+{
+    if (!IsLocallyControlled() || !IsValid(CurrentWeapon) || !CurrentWeapon->IsEquipped() || !CurrentWeapon->IsAutomatic())
+    {
+        return;
+    }
+
+    if (bIsDead || CurrentWeapon->IsReloading() || IsDrinkingPerk() || IsMeleeing() || IsBrawlerModeActive()
+        || bIsCurrentlyReviving || IsRevivingSomeone()
+        || (IsValid(ThrowableComponent) && ThrowableComponent->IsThrowingInProcess())
+        || (IsValid(GobbleGumComponent) && GobbleGumComponent->IsEatingGum()))
+    {
+        return;
+    }
+
+    const bool bAkimbo = CurrentWeapon->IsAkimbo();
+
+    if (bIsFireButtonHold)
+    {
+        if (bAkimbo && bFireActionUsedLeft) CurrentWeapon->StartLeftFire();
+        else                                CurrentWeapon->StartFire();
+    }
+
+    // دووبارە پشکنینی دۆخ، نەوەک تەقەی دەستی یەکەم لەسەر Host چەکەکەی گۆڕیبێت یان خاوەنەکەی خستبێت
+    if (bAkimbo && bIsAimButtonHold && IsValid(CurrentWeapon) && CurrentWeapon->IsEquipped()
+        && !bIsDead && !CurrentWeapon->IsReloading())
+    {
+        if (bAimActionUsedRight) CurrentWeapon->StartFire();
+        else                     CurrentWeapon->StartLeftFire();
+    }
+}
+
 bool AHama::ShouldHideCurrentWeapon() const
 {
     const bool bIsThrowing = ThrowableComponent && ThrowableComponent->IsThrowingInProcess();
@@ -1358,21 +1430,19 @@ void AHama::UpdateWeaponVisibility()
 
 void AHama::OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon)
 {
+    const bool bConfirmsEarlierSwap = AwaitingConfirmWeapon.IsValid()
+        && AwaitingConfirmWeapon.Get() == CurrentWeapon;
+    AwaitingConfirmWeapon.Reset();
+
     if (IsValid(PreviousWeapon) && PreviousWeapon != CurrentWeapon)
     {
         PreviousWeapon->OnAmmoChanged.Unbind();
         PreviousWeapon->OnWeaponDataInitialized.RemoveAll(this);
         PreviousWeapon->ForceStopFire();
+        PreviousWeapon->CancelBoltCycle(true);
         if (PreviousWeapon->IsReloading())
         {
             PreviousWeapon->CancelReload();
-        }
-
-        if (IsLocallyControlled() && bIsAimButtonHold)
-        {
-            // تێبینی: ئەگەر AimActionReleased() دۆخی bIsAimButtonHold بکاتە false،
-            // ئەوا تەقەکردنی دەستی چەپی Akimbo دوای Swap کار ناکات؛ باشترە StopAiming لە سڕینەوەی دوگمە جیابکەیتەوە
-            AimActionReleased();
         }
 
         PreviousWeapon->SetActorHiddenInGame(true);
@@ -1380,6 +1450,17 @@ void AHama::OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon)
         {
             PreviousWeapon->LeftWeaponMesh->SetHiddenInGame(true);
         }
+    }
+
+    if (IsLocallyControlled() && (PreviousWeapon != CurrentWeapon || !IsValid(CurrentWeapon)))
+    {
+        StopSnap();
+        if (IsValid(HamaComponent) && HamaComponent->IsAiming())
+        {
+            HamaComponent->SetAiming(false);
+            OnAim(false);
+        }
+        SetActorTickEnabled(false);
     }
 
     if (!IsValid(CurrentWeapon))
@@ -1415,7 +1496,12 @@ void AHama::OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon)
         return;
     }
 
-    if (IsLocallyControlled() && PendingWeaponForSwap != nullptr)
+    // ئەگەر ئەمە تەنها پەسەندکردنی swap ـی پێشووە، swap ـە نوێیەکە هەڵمەوەشێنەوە
+    const bool bKeepNewerSwap = bConfirmsEarlierSwap
+        && IsValid(PendingWeaponForSwap)
+        && PendingWeaponForSwap != CurrentWeapon;
+
+    if (IsLocallyControlled() && PendingWeaponForSwap != nullptr && !bKeepNewerSwap)
     {
         ABaseWeapon* OldPending = PendingWeaponForSwap;
         const bool bWasForcedOverride = (OldPending != CurrentWeapon);
@@ -1426,7 +1512,7 @@ void AHama::OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon)
             bPendingPostSwapActions = false;
             ExpectedPostSwapWeapon.Reset();
 
-            if (IsValid(OldPending) && OldPending != CurrentWeapon)
+            if (IsValid(OldPending))
             {
                 OldPending->SetActorHiddenInGame(true);
                 if (OldPending->LeftWeaponMesh)
@@ -1457,12 +1543,6 @@ void AHama::OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon)
     if (!CurrentWeapon->IsDataInitialized())
     {
         CurrentWeapon->OnWeaponDataInitialized.AddUObject(this, &AHama::UpdateAnimInstanceWeapon);
-
-        if (IsLocallyControlled())
-        {
-            // دڵنیابە ABaseWeapon بۆ Simulated Proxiesـیش لە OnRep یان BeginPlay داتاکەی Initialize دەکات
-            //CurrentWeapon->InitializeWeaponData();
-        }
     }
     else
     {
@@ -1478,9 +1558,8 @@ void AHama::OnRep_CurrentWeapon(ABaseWeapon* PreviousWeapon)
         CurrentWeapon->OnAmmoChanged.BindUObject(this, &AHama::HandleAmmoChanged);
         HandleAmmoChanged(CurrentWeapon->GetCurrentAmmo(), CurrentWeapon->GetLeftCurrentAmmo(), CurrentWeapon->GetReserveAmmo());
 
-        if (bPendingPostSwapActions)
+        if (bPendingPostSwapActions && !bKeepNewerSwap)
         {
-            // چاکسازی: ئەگەر چەکە چاوەڕوانکراوەکە سڕابێتەوە یان بگۆڕدرێت، تەقە/Reload لەسەر چەکێکی تر ناکەین
             const bool bMatchesExpected = ExpectedPostSwapWeapon.IsValid() && ExpectedPostSwapWeapon.Get() == CurrentWeapon;
             bPendingPostSwapActions = false;
             ExpectedPostSwapWeapon.Reset();
@@ -1960,6 +2039,8 @@ void AHama::HandleWeaponSwapNotify()
     PendingWeaponForSwap->SetActorHiddenInGame(bShouldHide);
     AttachWeaponToMesh(PendingWeaponForSwap);
 
+    AwaitingConfirmWeapon = PendingWeaponForSwap;
+
     Server_CompleteWeaponSwap();
 }
 
@@ -2043,18 +2124,51 @@ void AHama::ExecutePostSwapActions()
 
     CheckAndAutoReloadWeapon();
 
-    if ((bIsFireButtonHold || bIsAimButtonHold) &&
-        !CurrentWeapon->IsReloading() && !IsDrinkingPerk() && !IsDowned() && !bIsDead && !IsMeleeing())
+    // لە کاتی reload ناگەڕێینەوە: ADS دەگەڕێتەوە و ResumeHeldFire خۆی reload دەپشکنێت
+    if (!IsValid(CurrentWeapon)) return;
+
+    if (bIsDead || IsDowned() || IsDrinkingPerk() || IsMeleeing()
+        || bIsCurrentlyReviving || IsRevivingSomeone()
+        || (IsValid(ThrowableComponent) && ThrowableComponent->IsThrowingInProcess())
+        || (IsValid(GobbleGumComponent) && GobbleGumComponent->IsEatingGum()))
     {
-        if (IsBrawlerModeActive())
+        return;
+    }
+
+    if (IsBrawlerModeActive())
+    {
+        if (bIsFireButtonHold) MeleeActionPressed();
+        return;
+    }
+
+    if (bIsAimButtonHold && !CurrentWeapon->IsAkimbo() && !bIsDeathMachineActive
+        && !IsDiving() && !IsSliding() && IsValid(HamaComponent))
+    {
+        if (HamaComponent->IsSprinting())
         {
-            if (bIsFireButtonHold) MeleeActionPressed();
+            HamaComponent->StopSprinting();
         }
-        else if (CurrentWeapon->IsAutomatic() && CurrentWeapon->HasAmmo())
+
+        HamaComponent->SetAiming(true);
+        OnAim(true);
+
+        if (IsValid(OwnerController) && !CachedGamepadAimKeys.IsEmpty())
         {
-            if (bIsFireButtonHold) CurrentWeapon->StartFire();
-            if (CurrentWeapon->IsAkimbo() && bIsAimButtonHold) CurrentWeapon->StartLeftFire();
+            for (const FKey& Key : CachedGamepadAimKeys)
+            {
+                if (OwnerController->IsInputKeyDown(Key))
+                {
+                    AimPressedSitck();
+                    break;
+                }
+            }
         }
+    }
+
+    if ((bIsFireButtonHold || (CurrentWeapon->IsAkimbo() && bIsAimButtonHold))
+        && CurrentWeapon->IsAutomatic() && CurrentWeapon->HasAmmo())
+    {
+        ResumeHeldFire();
     }
 }
 
@@ -2212,12 +2326,19 @@ void AHama::Client_RollbackSwap_Implementation(ABaseWeapon* AuthoritativeWeapon)
 
 void AHama::CheckAndAutoReloadWeapon()
 {
-    if (IsBrawlerModeActive() || IsDrinkingPerk() || IsDowned() || bIsDead || IsMeleeing()) return;    if (ThrowableComponent && ThrowableComponent->IsThrowingInProcess()) return;
+    if (!IsLocallyControlled()) return;
 
-    if (IsValid(CurrentWeapon) && CurrentWeapon->CanReload())
+    if (!CanReloadWeapon() || !IsValid(CurrentWeapon) || !CurrentWeapon->CanReload())
     {
-        CurrentWeapon->Reload();
+        return;
     }
+
+    if (IsValid(HamaComponent) && HamaComponent->IsSprinting())
+    {
+        HamaComponent->StopSprinting();
+    }
+
+    CurrentWeapon->Reload();
 }
 
 void AHama::GiveDeathMachine(TSubclassOf<ABaseWeapon> WeaponClass, float Duration)
@@ -2269,7 +2390,6 @@ void AHama::GiveDeathMachine(TSubclassOf<ABaseWeapon> WeaponClass, float Duratio
     CurrentWeapon = ActiveDeathMachine;
     MARK_PROPERTY_DIRTY_FROM_NAME(AHama, CurrentWeapon, this);
 
-    CurrentWeapon->SetWeaponNetActive(true);
     CurrentWeapon->EquipWeapon(this);
 
     OnRep_CurrentWeapon(OldWeapon);
@@ -2708,26 +2828,68 @@ void AHama::RestorePreDownWeapon()
 {
     if (!HasAuthority() || bIsDead) return;
 
-    if (IsValid(ServerPendingWeapon))
-    {
-        ForceCancelSwapOnServer(true, true);
-    }
+    // بێ مەرج بانگی دەکەین تا هیچ تایمەر یان فڵەگێکی کۆنی Swap بە هەڵپەسێردراوی نەمێنێتەوە
+    ForceCancelSwapOnServer(true, true);
 
     ABaseWeapon* WeaponWhileDowned = CurrentWeapon;
     if (IsValid(WeaponWhileDowned))
     {
         WeaponWhileDowned->ForceStopFire();
-        if (WeaponWhileDowned->IsReloading()) WeaponWhileDowned->CancelReload();
+        WeaponWhileDowned->CancelBoltCycle(true);
+        if (WeaponWhileDowned->IsReloading())
+        {
+            WeaponWhileDowned->CancelReload();
+        }
     }
 
-    ABaseWeapon* RestoredWeapon = IsValid(PreDownWeapon) ? PreDownWeapon.Get() : GetBestAvailableWeapon();
+    // باگی #٤: سڕینەوەی چەکی سێیەمی Mule Kick تەنها لێرەدا تا PerkSaver / Phoenix Up / Aftertaste نەشکێن
+    ABaseWeapon* LostThirdWeaponToDestroy = nullptr;
+    bool bThirdWeaponCleared = false;
+
+    if (!HasMuleKick() && IsValid(ThirdWeapon))
+    {
+        ABaseWeapon* OldThird = ThirdWeapon;
+
+        if (PreDownWeapon.Get() == OldThird)
+        {
+            PreDownWeapon = nullptr;
+        }
+
+        const bool bSafeToDestroy = (OldThird != PrimaryWeapon)
+            && (OldThird != SecondaryWeapon)
+            && (OldThird != DownedWeaponInstance);
+
+        if (bSafeToDestroy)
+        {
+            // سڕینەوە دوادەخەین بۆ دوای OnRep_CurrentWeapon (لەوانەیە OldThird هەمان WeaponWhileDowned بێت)
+            LostThirdWeaponToDestroy = OldThird;
+            if (LostThirdWeaponToDestroy != WeaponWhileDowned)
+            {
+                LostThirdWeaponToDestroy->ForceStopFire();
+                LostThirdWeaponToDestroy->CancelBoltCycle(true);
+                if (LostThirdWeaponToDestroy->IsReloading())
+                {
+                    LostThirdWeaponToDestroy->CancelReload();
+                }
+            }
+        }
+
+        ThirdWeapon = nullptr;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ThirdWeapon, this);
+        bThirdWeaponCleared = true;
+    }
+
+    ABaseWeapon* RestoredWeapon = (IsValid(PreDownWeapon) && PreDownWeapon.Get() != DownedWeaponInstance)
+        ? PreDownWeapon.Get()
+        : GetBestAvailableWeapon();
     PreDownWeapon = nullptr;
 
-    if (IsValid(WeaponWhileDowned) && WeaponWhileDowned != RestoredWeapon)
+    if (IsValid(WeaponWhileDowned) && WeaponWhileDowned != RestoredWeapon && WeaponWhileDowned != LostThirdWeaponToDestroy)
     {
         WeaponWhileDowned->SetActorHiddenInGame(true);
         WeaponWhileDowned->SetActorEnableCollision(false);
         WeaponWhileDowned->SetWeaponNetActive(false);
+        WeaponWhileDowned->FlushNetDormancy();
     }
 
     CurrentWeapon = RestoredWeapon;
@@ -2739,6 +2901,20 @@ void AHama::RestorePreDownWeapon()
     }
 
     OnRep_CurrentWeapon(WeaponWhileDowned);
+
+    if (IsValid(LostThirdWeaponToDestroy))
+    {
+        LostThirdWeaponToDestroy->OnAmmoChanged.Unbind();
+        LostThirdWeaponToDestroy->OnWeaponDataInitialized.RemoveAll(this);
+        LostThirdWeaponToDestroy->Destroy();
+    }
+
+    if (bThirdWeaponCleared && IsLocallyControlled())
+    {
+        // ئەگەر OnRep_ThirdWeapon()ت هەیە بۆ نوێکردنەوەی ئایکۆنی سێیەمی UI لەسەر Host، لێرە بانگی بکە
+    }
+
+    ForceNetUpdate();
 }
 
 // -----------------------------------------------------------------------------
@@ -2809,9 +2985,13 @@ void AHama::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 void AHama::FireActionPressed()
 {
     bIsFireButtonHold = true;
+    // ڕاستەوخۆ تۆماری دەکەین تا لە کاتی returnی زوودا (Melee/Perk/Revive) بەهاکە کۆن نەمێنێتەوە
+    bFireActionUsedLeft = (IsValid(OwnerController) && OwnerController->IsInputKeyDown(EKeys::LeftMouseButton));
 
-    if (!HamaComponent) return;
-    if (ThrowableComponent && ThrowableComponent->IsThrowingInProcess()) return;
+    if (!IsValid(HamaComponent)) return;
+    if (bIsDead) return;
+    if (IsValid(ThrowableComponent) && ThrowableComponent->IsThrowingInProcess()) return;
+    if (IsValid(GobbleGumComponent) && GobbleGumComponent->IsEatingGum()) return;
     if (IsDrinkingPerk()) return;
     if (bIsCurrentlyReviving || IsRevivingSomeone()) return;
 
@@ -2822,7 +3002,7 @@ void AHama::FireActionPressed()
     }
 
     if (IsMeleeing()) return;
-    if (!CurrentWeapon)
+    if (!IsValid(CurrentWeapon))
     {
         MeleeActionPressed();
         return;
@@ -2830,40 +3010,47 @@ void AHama::FireActionPressed()
 
     if (CurrentWeapon->IsAkimbo())
     {
-        const bool bFromMouse = (OwnerController && OwnerController->IsInputKeyDown(EKeys::LeftMouseButton));
-        bFireActionUsedLeft = bFromMouse;
-        if (bFromMouse) CurrentWeapon->StartLeftFire(); // Mouse Left -> دەستی چەپ
-        else            CurrentWeapon->StartFire();     // Controller RT -> دەستی ڕاست
+        if (bFireActionUsedLeft) CurrentWeapon->StartLeftFire(); // Mouse Left -> دەستی چەپ
+        else                     CurrentWeapon->StartFire();     // Controller RT -> دەستی ڕاست
         return;
     }
 
-    bFireActionUsedLeft = false;
     CurrentWeapon->StartFire();
 }
 
 void AHama::FireActionReleased()
 {
     bIsFireButtonHold = false;
-    if (!HamaComponent || !CurrentWeapon)
+    const bool bWasLeft = bFireActionUsedLeft;
+    bFireActionUsedLeft = false;
+
+    if (!IsValid(CurrentWeapon))
     {
-        bFireActionUsedLeft = false;
         return;
     }
 
-    if (bFireActionUsedLeft) CurrentWeapon->StopLeftFire();
-    else                     CurrentWeapon->StopFire();
+    if (CurrentWeapon->IsAkimbo())
+    {
+        if (bWasLeft) CurrentWeapon->StopLeftFire();  // Mouse Left -> دەستی چەپ
+        else          CurrentWeapon->StopFire();      // Controller RT -> دەستی ڕاست
+        return;
+    }
 
-    bFireActionUsedLeft = false;
+    CurrentWeapon->StopFire();
 }
 
 void AHama::AimActionPressed()
 {
     bIsAimButtonHold = true;
+    bAimActionUsedRight = (IsValid(OwnerController) && OwnerController->IsInputKeyDown(EKeys::RightMouseButton));
 
+    if (bIsDead) return;
     if (IsDrinkingPerk()) return;
     if (IsMeleeing()) return;
     if (CurrentReviveTarget.Get()) return;
     if (bIsCurrentlyReviving || IsRevivingSomeone()) return;
+    if (IsValid(ThrowableComponent) && ThrowableComponent->IsThrowingInProcess()) return;
+    if (IsValid(GobbleGumComponent) && GobbleGumComponent->IsEatingGum()) return;
 
     if (IsBrawlerModeActive())
     {
@@ -2871,23 +3058,21 @@ void AHama::AimActionPressed()
         return;
     }
 
-    if (!CurrentWeapon)
+    if (!IsValid(CurrentWeapon))
     {
-        MeleeActionPressed();
+        if (!IsDowned()) MeleeActionPressed();
         return;
     }
 
     if (CurrentWeapon->IsAkimbo())
     {
-        if (ThrowableComponent && ThrowableComponent->IsThrowingInProcess()) return;
-        const bool bFromMouse = (OwnerController && OwnerController->IsInputKeyDown(EKeys::RightMouseButton));
-        bAimActionUsedRight = bFromMouse;
-        if (bFromMouse) CurrentWeapon->StartFire();     // Mouse Right -> دەستی ڕاست
-        else            CurrentWeapon->StartLeftFire(); // Controller LT -> دەستی چەپ
+        if (bAimActionUsedRight) CurrentWeapon->StartFire();     // Mouse Right -> دەستی ڕاست
+        else                     CurrentWeapon->StartLeftFire(); // Controller LT -> دەستی چەپ
         return;
     }
 
-    if (!HamaComponent) return;
+    if (!IsValid(HamaComponent)) return;
+    if (HamaComponent->IsDowned() || IsDiving() || IsSliding()) return;
 
     if (HamaComponent->IsSprinting())
     {
@@ -2895,13 +3080,9 @@ void AHama::AimActionPressed()
     }
 
     HamaComponent->SetAiming(true);
+    OnAim(true);
 
-    if (!HamaComponent->IsDowned() && !IsDiving() && !IsSliding())
-    {
-        OnAim(true);
-    }
-
-    if (OwnerController && !CachedGamepadAimKeys.IsEmpty())
+    if (IsValid(OwnerController) && !CachedGamepadAimKeys.IsEmpty())
     {
         for (const FKey& Key : CachedGamepadAimKeys)
         {
@@ -2918,18 +3099,27 @@ void AHama::AimActionReleased()
 {
     bIsAimButtonHold = false;
 
-    if (CurrentWeapon && CurrentWeapon->IsAkimbo())
+    if (IsValid(CurrentWeapon) && CurrentWeapon->IsAkimbo())
     {
         if (bAimActionUsedRight) CurrentWeapon->StopFire();
         else                     CurrentWeapon->StopLeftFire();
         bAimActionUsedRight = false;
+
+        // ئەگەر لە کاتی ADS بە چەکی ئاسایی، چەک گۆڕابوو بۆ Akimbo، ADS پاک دەکاتەوە
+        if (IsValid(HamaComponent) && HamaComponent->IsAiming())
+        {
+            StopSnap();
+            HamaComponent->SetAiming(false);
+            OnAim(false);
+            SetActorTickEnabled(false);
+        }
         return;
     }
 
     bAimActionUsedRight = false;
     StopSnap();
 
-    if (HamaComponent)
+    if (IsValid(HamaComponent))
     {
         HamaComponent->SetAiming(false);
     }
@@ -2954,7 +3144,7 @@ void AHama::CacheGamepadAimKeys()
         {
             if (Key.IsGamepadKey())
             {
-                CachedGamepadAimKeys.Add(Key);
+                CachedGamepadAimKeys.AddUnique(Key);
             }
         }
     }
@@ -3056,17 +3246,45 @@ void AHama::AimPressedSitck()
     }
 }
 
+bool AHama::CanReloadWeapon() const
+{
+    if (bIsDeathMachineActive || bIsDead || IsDrinkingPerk() || IsMeleeing()
+        || IsDiving() || IsBrawlerModeActive()
+        || bIsCurrentlyReviving || IsRevivingSomeone())
+    {
+        return false;
+    }
+
+    if (IsValid(ThrowableComponent) && ThrowableComponent->IsThrowingInProcess())
+    {
+        return false;
+    }
+
+    if (IsValid(GobbleGumComponent) && GobbleGumComponent->IsEatingGum())
+    {
+        return false;
+    }
+
+    return true;
+}
+
 void AHama::ReloadActionPressed()
 {
-    if (!CurrentWeapon || !CurrentWeapon->ShouldReload()) return;
-    if (!SetCanInteract()) return;
+    if (!IsValid(CurrentWeapon) || !CurrentWeapon->ShouldReload() || CurrentWeapon->IsReloading())
+    {
+        return;
+    }
 
-    if (HamaComponent && HamaComponent->IsSprinting())
+    if (!CanReloadWeapon())
+    {
+        return;
+    }
+
+    if (IsValid(HamaComponent) && HamaComponent->IsSprinting())
     {
         HamaComponent->StopSprinting();
     }
 
-    CurrentWeapon->ForceStopFire();
     CurrentWeapon->Reload();
 }
 
@@ -3405,7 +3623,7 @@ void AHama::ResetValuesAfterSprint()
 {
     if (!IsLocallyControlled() || bIsDead) return;
 
-    if (HamaComponent)
+    if (IsValid(HamaComponent))
     {
         if (HamaComponent->IsSlide() || HamaComponent->IsDiving() || HamaComponent->IsDowned())
         {
@@ -3413,26 +3631,34 @@ void AHama::ResetValuesAfterSprint()
         }
     }
 
-    if (bIsAimButtonHold && CurrentWeapon && !CurrentWeapon->IsAkimbo())
+    if (!IsValid(CurrentWeapon)) return;
+
+    const bool bActionBlocked = IsDrinkingPerk() || IsMeleeing() || IsBrawlerModeActive()
+        || bIsCurrentlyReviving || IsRevivingSomeone()
+        || (IsValid(ThrowableComponent) && ThrowableComponent->IsThrowingInProcess())
+        || (IsValid(GobbleGumComponent) && GobbleGumComponent->IsEatingGum());
+
+    if (bActionBlocked) return;
+
+    if (bIsAimButtonHold && !CurrentWeapon->IsAkimbo() && !bIsDeathMachineActive
+        && !CurrentWeapon->IsBoltCycling())
     {
-        if (HamaComponent)
+        if (IsValid(HamaComponent))
         {
             HamaComponent->SetAiming(true);
         }
         OnAim(true);
     }
 
-    if (CurrentWeapon)
+    if (CurrentWeapon->CanReload())
     {
-        if (CurrentWeapon->CanReload())
-        {
-            CurrentWeapon->Reload();
-        }
-        else if (CurrentWeapon->IsAutomatic())
-        {
-            if (bIsFireButtonHold) CurrentWeapon->StartFire();
-            if (CurrentWeapon->IsAkimbo() && bIsAimButtonHold) CurrentWeapon->StartLeftFire();
-        }
+        CurrentWeapon->Reload();
+        return;
+    }
+
+    if (CurrentWeapon->IsAutomatic())
+    {
+        ResumeHeldFire();
     }
 }
 
@@ -3592,6 +3818,8 @@ void AHama::OnPlayerDowned()
         ThrowableComponent->HandleOwnerDowned();
     }
 
+    ForceCancelSwapOnServer(true, true);
+
     if (UWorld* World = GetWorld())
     {
         if (UZombieDirectorSubsystem* Director = World->GetSubsystem<UZombieDirectorSubsystem>())
@@ -3613,6 +3841,7 @@ void AHama::OnPlayerDowned()
     if (CurrentWeapon)
     {
         CurrentWeapon->ForceStopFire();
+        CurrentWeapon->CancelBoltCycle(true);
         if (CurrentWeapon->IsReloading())
         {
             CurrentWeapon->CancelReload();
@@ -3723,6 +3952,10 @@ void AHama::HandleDeath()
 
     GetWorldTimerManager().ClearTimer(CrossHairTimerHandle);
     GetWorldTimerManager().ClearTimer(PerkDrinkTimerHandle);
+    GetWorldTimerManager().ClearTimer(InteractTimerHandle);
+
+    ClearAllReviveTimers();
+
     PendingPerkID = NAME_None;
 
     OwnedPerks.Empty();
@@ -3742,7 +3975,7 @@ void AHama::HandleDeath()
     bIsDead = true;
     MARK_PROPERTY_DIRTY_FROM_NAME(AHama, bIsDead, this);
 
-    if (CurrentWeapon == ThirdWeapon)
+    if (IsValid(ThirdWeapon) && CurrentWeapon == ThirdWeapon)
     {
         CurrentWeapon = IsValid(PrimaryWeapon) ? PrimaryWeapon : SecondaryWeapon;
 
@@ -3755,7 +3988,7 @@ void AHama::HandleDeath()
 
         if (GetNetMode() != NM_DedicatedServer)
         {
-            OnRep_CurrentWeapon();
+            OnRep_CurrentWeapon(ThirdWeapon);
         }
     }
 
@@ -4006,18 +4239,20 @@ void AHama::GamepadXActionReleased()
 
 void AHama::Server_Interact_Implementation(AActor* InteractTarget)
 {
-    if (!InteractTarget) return;
-    if (!SetCanInteract()) return;
-
-    GEngine->AddOnScreenDebugMessage(-1, 2.f, FColor::Green, FString::Printf(TEXT("Server_Interact called for: %s"), *InteractTarget->GetName()));
-    const float DistSq = FVector::DistSquared(GetActorLocation(), InteractTarget->GetActorLocation());
-    if (DistSq > FMath::Square(300.f)) return;
+    if (!IsValid(InteractTarget) || !SetCanInteract()) return;
 
     IInteractInterface* Interface = Cast<IInteractInterface>(InteractTarget);
-    if (Interface)
-    {
-        Interface->Interact(this);
-    }
+    if (!Interface || !Interface->CanInteract(this)) return;
+
+    const FVector MyLocation = GetActorLocation();
+    const FBox Bounds = InteractTarget->GetComponentsBoundingBox();
+    const double DistSq = Bounds.IsValid
+        ? Bounds.ComputeSquaredDistanceToPoint(MyLocation)
+        : FVector::DistSquared(MyLocation, InteractTarget->GetActorLocation());
+
+    if (DistSq > FMath::Square(300.0)) return;
+
+    Interface->Interact(this);
 }
 
 // -----------------------------------------------------------------------------
@@ -4056,7 +4291,9 @@ void AHama::PlayMeleeMontageByCounter(UAnimMontage* MontageToPlay)
     {
         if (UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
         {
-            const int32 SectionIndex = MeleeCounter % BrawlerComboSections.Num();
+            const auto Counter = static_cast<decltype(MeleeCounter)>(
+                IsLocallyControlled() ? MeleeCounter : MeleeCounter - 1);
+            const int32 SectionIndex = Counter % BrawlerComboSections.Num();
             const FName SectionName = BrawlerComboSections[SectionIndex];
             if (MontageToPlay->IsValidSectionName(SectionName))
             {
@@ -4124,6 +4361,7 @@ bool AHama::IsMeleeing() const
 void AHama::MeleeActionPressed()
 {
     if (IsMeleeing() || IsDrinkingPerk() || IsDowned()) return;
+    if (bIsCurrentlyReviving || IsRevivingSomeone()) return;
     if (ThrowableComponent && ThrowableComponent->IsThrowingInProcess()) return;
     if (GobbleGumComponent && GobbleGumComponent->IsEatingGum()) return;
 
@@ -4184,7 +4422,7 @@ void AHama::OnMeleeMontageBlendingOut(UAnimMontage* Montage, bool bInterrupted)
 
 void AHama::Server_ExecuteMelee_Implementation()
 {
-    if (IsDrinkingPerk() || IsDowned()) return;
+    if (IsDrinkingPerk() || IsDowned() || IsRevivingSomeone()) return;
     if (ThrowableComponent && ThrowableComponent->IsThrowingInProcess()) return;
 
     const bool bIsBrawler = IsBrawlerModeActive();
@@ -4208,6 +4446,10 @@ void AHama::Server_ExecuteMelee_Implementation()
 
     UpdateWeaponVisibility();
 
+    // پێش لێدانی montage زیاد دەکرێت تا سێرڤەر و proxy هەمان section ببینن
+    if (!IsLocallyControlled()) { MeleeCounter++; }
+    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, MeleeCounter, this);
+
     UAnimMontage* TargetMontage = GetActiveMeleeMontage();
     if (GetNetMode() != NM_DedicatedServer && !IsLocallyControlled() && TargetMontage)
     {
@@ -4220,9 +4462,6 @@ void AHama::Server_ExecuteMelee_Implementation()
             AnimInstance->Montage_SetEndDelegate(MontageEndedDelegate, TargetMontage);
         }
     }
-
-    MeleeCounter++;
-    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, MeleeCounter, this);
 }
 
 void AHama::OnRep_MeleeCounter()
@@ -4389,6 +4628,28 @@ void AHama::ApplyMeleeDamageInternal(AActor* HitActor, const FVector& HitLocatio
     HitActor->TakeDamage(FinalDamage, PointDamageEvent, GetController(), this);
 }
 
+bool AHama::CanPerformReviveState() const
+{
+    if (bIsDead || IsDowned() || bIsDeathMachineActive || bIsEndingDeathMachine || GetDeathMachine()
+        || IsDrinkingPerk() || IsMeleeing() || IsBrawlerModeActive()
+        || IsDiving() || IsSwappingWeapon())
+    {
+        return false;
+    }
+
+    if (IsValid(ThrowableComponent) && ThrowableComponent->IsThrowingInProcess())
+    {
+        return false;
+    }
+
+    if (IsValid(GobbleGumComponent) && GobbleGumComponent->IsEatingGum())
+    {
+        return false;
+    }
+
+    return true;
+}
+
 bool AHama::CanInteract(AHama* InteractingPlayer)
 {
     if (!IsValid(InteractingPlayer) || InteractingPlayer == this)
@@ -4396,9 +4657,7 @@ bool AHama::CanInteract(AHama* InteractingPlayer)
         return false;
     }
 
-    if (InteractingPlayer->IsDowned() ||
-        InteractingPlayer->bIsDead ||
-        InteractingPlayer->IsDrinkingPerk())
+    if (!InteractingPlayer->CanPerformReviveState())
     {
         return false;
     }
@@ -4408,12 +4667,21 @@ bool AHama::CanInteract(AHama* InteractingPlayer)
         return false;
     }
 
-    if (HealthComponent && HealthComponent->IsBeingRevived())
+    if (IsValid(HealthComponent) && HealthComponent->IsBeingRevived())
     {
-       return false;
+        return false;
     }
 
     return true;
+}
+
+bool AHama::Client_PreInteract(AHama* Player)
+{
+    return CanInteract(Player) && !Player->IsRevivingSomeone();
+}
+
+void AHama::Interact(AHama* InteractingPlayer)
+{
 }
 
 FText AHama::GetInteractMessage(AHama* InteractingPlayer)
@@ -4423,15 +4691,27 @@ FText AHama::GetInteractMessage(AHama* InteractingPlayer)
         return FText::GetEmpty();
     }
 
-    if (!CachedInteractingPC.IsValid())
+    AController* CurrentCtrl = InteractingPlayer->GetController();
+    if (!CurrentCtrl)
     {
-        CachedInteractingPC = Cast<AHamaPlayerController>(InteractingPlayer->GetController());
+        return FText::GetEmpty();
+    }
+
+    if (CachedInteractingPC.Get() != CurrentCtrl)
+    {
+        CachedInteractingPC = Cast<AHamaPlayerController>(CurrentCtrl);
     }
 
     AHamaPlayerController* PC = CachedInteractingPC.Get();
-    const uint8 CurrentBrand = PC ? static_cast<uint8>(PC->CurrentInputBrand) : 0;
+    if (!PC)
+    {
+        return FText::GetEmpty();
+    }
 
-    if (CachedReviveInputBrand == CurrentBrand)
+    const uint8 CurrentBrand = static_cast<uint8>(PC->CurrentInputBrand);
+
+    // !CachedReviveMessage.IsEmpty() باگی 0 == 0 لە یەکەم بانگکردندا دەبڕێت
+    if (CachedReviveInputBrand == CurrentBrand && !CachedReviveMessage.IsEmpty())
     {
         return CachedReviveMessage;
     }
@@ -4439,31 +4719,30 @@ FText AHama::GetInteractMessage(AHama* InteractingPlayer)
     CachedReviveInputBrand = CurrentBrand;
 
     FFormatNamedArguments Args;
-    Args.Add(TEXT("Key"), PC ? PC->GetInteractKeyText() : FText::FromString(TEXT("F")));
+    Args.Add(TEXT("Key"), PC->GetInteractKeyText());
 
     CachedReviveMessage = FText::Format(LOCTEXT("ReviveTeammate", "Hold [{Key}] To Revive"), Args);
     return CachedReviveMessage;
 }
 
-void AHama::Interact(AHama* InteractingPlayer)
-{
-}
-
-bool AHama::Client_PreInteract(AHama* Player)
-{
-    if (!IsValid(Player) || Player == this || !Player->HamaComponent)
-    {
-        return false;
-    }
-
-    return !Player->HamaComponent->IsDowned() && !Player->bIsDead && !Player->GetDeathMachine();
-}
-
 void AHama::Server_BeginRevive_Implementation(AHama* DownedPlayer)
 {
-    if (!IsValid(DownedPlayer) || DownedPlayer == this || !DownedPlayer->HealthComponent) return;
-    if (bIsDead || IsDowned() || DownedPlayer->bIsDead || !DownedPlayer->HealthComponent->IsDowned()) return;
-    if (DownedPlayer->HealthComponent->IsBeingRevived()) return;
+    UWorld* World = GetWorld();
+    if (!World || !IsValid(DownedPlayer) || DownedPlayer == this || !IsValid(DownedPlayer->HealthComponent))
+    {
+        return;
+    }
+
+    // زیادکراو: بلۆککردنی دووەم Revive + Death Machine / Perk / Melee / Brawler / Dive / Swap / Throwable / Gum
+    if (IsRevivingSomeone() || !CanPerformReviveState())
+    {
+        return;
+    }
+
+    if (DownedPlayer->bIsDead || !DownedPlayer->HealthComponent->IsDowned() || DownedPlayer->HealthComponent->IsBeingRevived())
+    {
+        return;
+    }
 
     const float EffectiveInteractDist = FMath::Max(SetIntractDistance, 200.0f);
     const float MaxAllowedDistSq = FMath::Square(EffectiveInteractDist + 100.0f);
@@ -4477,11 +4756,11 @@ void AHama::Server_BeginRevive_Implementation(AHama* DownedPlayer)
     QueryParams.AddIgnoredActor(this);
     QueryParams.AddIgnoredActor(DownedPlayer);
 
-    if (CurrentWeapon) QueryParams.AddIgnoredActor(CurrentWeapon);
-    if (DownedPlayer->CurrentWeapon) QueryParams.AddIgnoredActor(DownedPlayer->CurrentWeapon);
+    if (IsValid(CurrentWeapon)) QueryParams.AddIgnoredActor(CurrentWeapon);
+    if (IsValid(DownedPlayer->CurrentWeapon)) QueryParams.AddIgnoredActor(DownedPlayer->CurrentWeapon);
 
     const FVector TargetTraceLocation = DownedPlayer->GetActorLocation() + FVector(0.0f, 0.0f, 30.0f);
-    if (GetWorld()->LineTraceSingleByChannel(Hit, GetPawnViewLocation(), TargetTraceLocation, ECC_Visibility, QueryParams))
+    if (World->LineTraceSingleByChannel(Hit, GetPawnViewLocation(), TargetTraceLocation, ECC_Visibility, QueryParams))
     {
         if (Hit.GetActor() && !Hit.GetActor()->IsA<APawn>())
         {
@@ -4491,6 +4770,28 @@ void AHama::Server_BeginRevive_Implementation(AHama* DownedPlayer)
 
     ClearAllReviveTimers();
 
+    // زیادکراو: پاککردنەوەی کردارە چالاکەکان پێش دەستپێکردنی Revive
+    if (IsSprinting())
+    {
+        StopSprint();
+    }
+
+    if (IsValid(CurrentWeapon))
+    {
+        CurrentWeapon->ForceStopFire();
+        CurrentWeapon->CancelBoltCycle(true);
+        if (CurrentWeapon->IsReloading())
+        {
+            CurrentWeapon->CancelReload();
+        }
+    }
+
+    // بۆ Host یان کڵایەنت پاککردنەوەی کامێرا/Snap لەناو OnRep_ReviveData() دەکرێت تا دووجار بانگ نەبن
+    if (!IsLocallyControlled() && IsValid(HamaComponent) && HamaComponent->IsAiming())
+    {
+        HamaComponent->SetAiming(false);
+    }
+
     float FullReviveTime = (DefaultReviveTime > 0.0f) ? DefaultReviveTime : 4.0f;
 
     if (HasQuickRevive())
@@ -4498,28 +4799,28 @@ void AHama::Server_BeginRevive_Implementation(AHama* DownedPlayer)
         FullReviveTime *= 0.5f;
     }
 
-    if (HamaAbilityComponent && HamaAbilityComponent->GetAssignedAbility() == EHamaAbilityType::MedicalSupport)
+    if (IsValid(HamaAbilityComponent) && HamaAbilityComponent->GetAssignedAbility() == EHamaAbilityType::MedicalSupport)
     {
         FullReviveTime *= 0.5f;
     }
 
     const float ExistingProgress = DownedPlayer->HealthComponent->GetActiveRevivePercent();
     const float RemainingFraction = FMath::Clamp(1.0f - ExistingProgress, 0.02f, 1.0f);
-    const float TimeToComplete = FullReviveTime * RemainingFraction;
+    const float TimeToComplete = FMath::Max(0.05f, FullReviveTime * RemainingFraction);
 
-    AGameStateBase* GS = GetWorld()->GetGameState();
-
-    const float ServerTime = GS ? GS->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds();
-    const float CalculatedEndTime = ServerTime + TimeToComplete;
+    const AGameStateBase* GS = World->GetGameState();
+    const double ServerTime = GS ? GS->GetServerWorldTimeSeconds() : World->GetTimeSeconds();
 
     CurrentReviveTarget = DownedPlayer;
     DownedPlayer->HealthComponent->SetBeingRevived(true, this, FullReviveTime, false);
 
     ReviveTotalDuration = FullReviveTime;
-    ReviveEndTime = CalculatedEndTime;
+    // پێشنیاز: ReviveEndTime لە Hama.hدا بکە بە double تا لە یارییە درێژەکاندا وردیی کات لە دەست نەدات
+    ReviveEndTime = static_cast<decltype(ReviveEndTime)>(ServerTime + TimeToComplete);
 
     MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ReviveTotalDuration, this);
     MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ReviveEndTime, this);
+    ForceNetUpdate();
 
     if (IsLocallyControlled())
     {
@@ -4528,27 +4829,21 @@ void AHama::Server_BeginRevive_Implementation(AHama* DownedPlayer)
 
     FTimerDelegate ReviveDel;
     ReviveDel.BindUObject(this, &AHama::Server_CompleteRevive);
-    GetWorldTimerManager().SetTimer(ReviveTimerHandle, ReviveDel, TimeToComplete, false);
-
-    GetWorldTimerManager().SetTimer(
-        ReviveCheckTimerHandle,
-        this,
-        &AHama::Server_CheckReviveConditions,
-        0.1f,
-        true
-    );
+    World->GetTimerManager().SetTimer(ReviveTimerHandle, ReviveDel, TimeToComplete, false);
+    World->GetTimerManager().SetTimer(ReviveCheckTimerHandle, this, &AHama::Server_CheckReviveConditions, 0.1f, true);
 }
 
 void AHama::Server_CheckReviveConditions()
 {
-    if (bIsDead || IsDowned())
+    if (!CanPerformReviveState())
     {
         CancelReviveInternal();
         return;
     }
 
     AHama* Target = CurrentReviveTarget.Get();
-    if (!IsValid(Target) || Target->bIsDead || !Target->HealthComponent || !Target->HealthComponent->IsDowned())
+    if (!IsValid(Target) || Target->bIsDead || !IsValid(Target->HealthComponent)
+        || !Target->HealthComponent->IsDowned() || Target->HealthComponent->GetCurrentReviver() != this)
     {
         CancelReviveInternal();
         return;
@@ -4563,31 +4858,28 @@ void AHama::Server_CheckReviveConditions()
     }
 }
 
-void AHama::Server_CancelRevive_Implementation()
-{
-    CancelReviveInternal();
-}
-
-void AHama::CancelReviveInternal()
-{
-    ClearAllReviveTimers();
-}
-
 void AHama::ClearAllReviveTimers()
 {
-    GetWorldTimerManager().ClearTimer(ReviveTimerHandle);
-    GetWorldTimerManager().ClearTimer(ReviveCheckTimerHandle);
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().ClearTimer(ReviveTimerHandle);
+        World->GetTimerManager().ClearTimer(ReviveCheckTimerHandle);
+    }
 
-    const bool bWasReviving = (ReviveTotalDuration > 0.0f);
+    const bool bWasReviving = (ReviveTotalDuration > 0.0f || ReviveEndTime > 0.0);
 
-    ReviveEndTime = 0.0f;
-    ReviveTotalDuration = 0.0f;
-    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ReviveEndTime, this);
-    MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ReviveTotalDuration, this);
+    if (bWasReviving)
+    {
+        ReviveEndTime = 0.0;
+        ReviveTotalDuration = 0.0f;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ReviveEndTime, this);
+        MARK_PROPERTY_DIRTY_FROM_NAME(AHama, ReviveTotalDuration, this);
+        ForceNetUpdate();
+    }
 
     if (AHama* Target = CurrentReviveTarget.Get())
     {
-        if (Target->HealthComponent && Target->HealthComponent->GetCurrentReviver() == this)
+        if (IsValid(Target->HealthComponent) && Target->HealthComponent->GetCurrentReviver() == this)
         {
             Target->HealthComponent->SetBeingRevived(false);
         }
@@ -4601,43 +4893,86 @@ void AHama::ClearAllReviveTimers()
     }
 }
 
+void AHama::Server_CancelRevive_Implementation()
+{
+    CancelReviveInternal();
+}
+
+void AHama::CancelReviveInternal()
+{
+    if (!HasAuthority())
+    {
+        return;
+    }
+
+    ClearAllReviveTimers();
+}
+
 bool AHama::IsRevivingSomeone() const
 {
-    return ReviveEndTime > 0.0f;
+    return ReviveTotalDuration > 0.0f && ReviveEndTime > 0.0;
 }
 
 void AHama::OnRep_ReviveData()
 {
-    const bool bIsRevivingOthers = (ReviveTotalDuration > 0.0f && ReviveEndTime > 0.0f);
+    const bool bIsRevivingOthers = (ReviveTotalDuration > 0.0f && ReviveEndTime > 0.0);
+    bIsCurrentlyReviving = bIsRevivingOthers;
 
-    if (HealthComponent)
+    if (IsValid(HealthComponent))
     {
         HealthComponent->OnReviveStateChanged.Broadcast(HealthComponent->IsBeingRevived(), bIsRevivingOthers);
     }
 
-    if (!bIsRevivingOthers)
+    if (bIsRevivingOthers)
     {
-        bIsCurrentlyReviving = false;
-
         if (IsLocallyControlled())
         {
-            ProcessBufferedInputs();
+            if (IsSprinting())
+            {
+                StopSprint();
+            }
+
+            if (IsValid(CurrentWeapon))
+            {
+                CurrentWeapon->ForceStopFire();
+                CurrentWeapon->CancelBoltCycle(true);
+                if (CurrentWeapon->IsReloading())
+                {
+                    CurrentWeapon->CancelReload();
+                }
+            }
+
+            StopSnap();
+            if (IsValid(HamaComponent) && HamaComponent->IsAiming())
+            {
+                HamaComponent->SetAiming(false);
+                OnAim(false);
+            }
+            SetActorTickEnabled(false);
         }
+    }
+    else if (IsLocallyControlled())
+    {
+        ProcessBufferedInputs();
     }
 }
 
 void AHama::Server_CompleteRevive()
 {
-    GetWorldTimerManager().ClearTimer(ReviveCheckTimerHandle);
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().ClearTimer(ReviveCheckTimerHandle);
+    }
 
-    if (bIsDead || IsDowned())
+    if (!CanPerformReviveState())
     {
         ClearAllReviveTimers();
         return;
     }
 
     AHama* Target = CurrentReviveTarget.Get();
-    if (IsValid(Target) && !Target->bIsDead && Target->HealthComponent && Target->HealthComponent->IsDowned())
+    if (IsValid(Target) && !Target->bIsDead && IsValid(Target->HealthComponent)
+        && Target->HealthComponent->IsDowned() && Target->HealthComponent->GetCurrentReviver() == this)
     {
         Target->HealthComponent->Revive();
 
@@ -4651,26 +4986,18 @@ void AHama::Server_CompleteRevive()
     ClearAllReviveTimers();
 }
 
-
 void AHama::ProcessBufferedInputs()
 {
-    if (!IsLocallyControlled() || bIsDead || IsDowned() || !CurrentWeapon) return;
+    if (!IsLocallyControlled() || bIsDead || IsDowned() || !IsValid(CurrentWeapon)) return;
 
-    if (bIsAimButtonHold)
+    if (bIsAimButtonHold && !CurrentWeapon->IsAkimbo())
     {
-        if (!CurrentWeapon->IsAkimbo())
-        {
-            AimActionPressed();
-        }
-        else if (CurrentWeapon->IsAutomatic())
-        {
-            CurrentWeapon->StartLeftFire();
-        }
+        AimActionPressed();
     }
 
-    if (bIsFireButtonHold && CurrentWeapon->IsAutomatic())
+    if ((bIsFireButtonHold || (CurrentWeapon->IsAkimbo() && bIsAimButtonHold)) && CurrentWeapon->IsAutomatic())
     {
-        FireActionPressed();
+        ResumeHeldFire();
     }
 }
 

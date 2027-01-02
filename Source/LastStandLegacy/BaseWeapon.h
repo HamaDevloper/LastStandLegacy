@@ -75,6 +75,18 @@ struct FWeaponData : public FTableRowBase
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Akimbo")
     bool bIsAkimbo = false;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon|BoltAction")
+    bool bIsBoltAction = false;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon|BoltAction", meta = (EditCondition = "bIsBoltAction"))
+    bool bUnscopeDuringBolt = true;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon|BoltAction", meta = (EditCondition = "bIsBoltAction", ClampMin = "0.01"))
+    float BoltStartDelay = 0.12f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon|BoltAction", meta = (EditCondition = "bIsBoltAction"))
+    TSoftObjectPtr<UAnimMontage> BoltCycleMontage;
+
     // --- Recoil ---
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|AAA_Recoil")
     TSubclassOf<UCameraShakeBase> FireCameraShake;
@@ -440,4 +452,21 @@ private:
 
     UPROPERTY(Transient)
     FName LastInitializedRowName = NAME_None;
+
+public:
+    void CancelBoltCycle(bool bStopMontage = true);
+    bool IsBoltCycling() const { return bIsBoltCycling; }
+
+protected:
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+    void StartBoltCycle();
+    void PlayBoltCycleMontage();
+    void FinishBoltCycle();
+
+private:
+    bool bIsBoltCycling = false;
+    FTimerHandle BoltCycleTimerHandle;
+    FTimerHandle BoltEndTimerHandle;
+    TWeakObjectPtr<UAnimMontage> ActiveBoltMontage;
 };

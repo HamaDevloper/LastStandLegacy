@@ -10,8 +10,6 @@
 #include "Animation/AnimInstance.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
 #include "Chaos/ChaosEngineInterface.h"
-#include "Engine/AssetManager.h"
-#include "Engine/StreamableManager.h"
 #include "Engine/Engine.h"
 #include "Curves/CurveVector.h"
 #include "LastStandLegacyGameState.h"
@@ -49,8 +47,14 @@ ABaseWeapon::ABaseWeapon()
 void ABaseWeapon::BeginPlay()
 {
     Super::BeginPlay();
-    InitializeWeaponData();
     UpdateCachedReferences();
+    InitializeWeaponData();
+}
+
+void ABaseWeapon::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    CancelBoltCycle(false);
+    Super::EndPlay(EndPlayReason);
 }
 
 void ABaseWeapon::OnRep_Owner()
@@ -106,6 +110,8 @@ void ABaseWeapon::InitializeWeaponData()
     bInitilize = true;
     LastInitializedRowName = WeaponRowName;
     CurrentWeaponData = *Row;
+
+    CancelBoltCycle(true);
 
     if (HasAuthority())
     {
@@ -462,6 +468,11 @@ void ABaseWeapon::StopLeftFire()
 
     LeftCurrentBurstShotsLeft = 0;
     GetWorldTimerManager().ClearTimer(LeftFireTimerHandle);
+
+    if (!GetWorldTimerManager().IsTimerActive(FireTimerHandle))
+    {
+        ShotsFiredInBurst = 0;
+    }
 }
 
 void ABaseWeapon::ForceStopFire()
@@ -578,7 +589,7 @@ void ABaseWeapon::HandleFireLocal(bool bIsLeftHand)
     UWorld* World = GetWorld();
     if (!World || !OwnerCharacter || !OwnerCharacter->IsLocallyControlled() || !IsEquipped()) return;
     if (bIsReloading || OwnerCharacter->bIsDead
-        || OwnerCharacter->IsDrinkingPerk() || OwnerCharacter->IsBrawlerModeActive())
+        ||  OwnerCharacter->IsBrawlerModeActive())
     {
         return;
     }
@@ -753,6 +764,11 @@ void ABaseWeapon::HandleFireLocal(bool bIsLeftHand)
     {
         ActiveBurstLeft = 0;
         bIsLeftHand ? StopLeftFire() : StopFire();
+
+        if (CurrentWeaponData.bIsBoltAction && !bThisHandEmpty)
+        {
+            StartBoltCycle();
+        }
     }
 }
 
@@ -1082,11 +1098,171 @@ void ABaseWeapon::PlayLocalHitEffects(const FHitResult& LocalHit)
 void ABaseWeapon::OnRep_BurstCounter()
 {
     PlayWeaponEffects();
+
+    const bool bBothEmptyLocally = (CurrentAmmo <= 0 && (!IsAkimbo() || LeftCurrentAmmo <= 0));
+    if (CurrentWeaponData.bIsBoltAction
+        && !bBothEmptyLocally
+        && !bIsReloading
+        && IsValid(OwnerCharacter)
+        && !OwnerCharacter->IsLocallyControlled())
+    {
+        StartBoltCycle();
+    }
 }
 
 void ABaseWeapon::PlayWeaponEffects()
 {
     // VFX & SFX
+}
+
+void ABaseWeapon::StartBoltCycle()
+{
+    if (!CurrentWeaponData.bIsBoltAction || bIsReloading || !IsEquipped())
+    {
+        return;
+    }
+
+    if (GetNetMode() == NM_DedicatedServer)
+    {
+        return;
+    }
+
+    UWorld* World = GetWorld();
+    if (!World || !IsValid(OwnerCharacter) || OwnerCharacter->bIsDead || OwnerCharacter->IsDowned())
+    {
+        return;
+    }
+
+    CancelBoltCycle(false);
+    bIsBoltCycling = true;
+
+    const float EffectiveFireRate = FMath::Max(0.15f, GetEffectiveFireRate());
+    const float SafeStartDelay = FMath::Clamp(CurrentWeaponData.BoltStartDelay, 0.01f, EffectiveFireRate * 0.4f);
+
+    World->GetTimerManager().SetTimer(
+        BoltCycleTimerHandle,
+        this,
+        &ABaseWeapon::PlayBoltCycleMontage,
+        SafeStartDelay,
+        false
+    );
+}
+
+void ABaseWeapon::PlayBoltCycleMontage()
+{
+    if (!bIsBoltCycling
+        || bIsReloading
+        || !IsEquipped()
+        || !IsValid(OwnerCharacter)
+        || OwnerCharacter->bIsDead
+        || OwnerCharacter->IsDowned()
+        || OwnerCharacter->IsSwappingWeapon()
+        || OwnerCharacter->IsDrinkingPerk()
+        || OwnerCharacter->IsBrawlerModeActive())
+    {
+        CancelBoltCycle(false);
+        return;
+    }
+
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        CancelBoltCycle(false);
+        return;
+    }
+
+    // دەرهێنانی کاتی لە ADS بێ دەستکاریکردنی bIsAimButtonHold (تەنها بۆ یاریزانی ناوخۆیی)
+    if (OwnerCharacter->IsLocallyControlled()
+        && CurrentWeaponData.bUnscopeDuringBolt
+        && IsValid(HamaComponent)
+        && HamaComponent->IsAiming())
+    {
+        HamaComponent->SetAiming(false);
+    }
+
+    const float EffectiveFireRate = FMath::Max(0.15f, GetEffectiveFireRate());
+    const float SafeStartDelay = FMath::Clamp(CurrentWeaponData.BoltStartDelay, 0.01f, EffectiveFireRate * 0.4f);
+    const float EffectiveBoltTime = FMath::Max(0.08f, EffectiveFireRate - SafeStartDelay);
+
+    if (UAnimMontage* Montage = CurrentWeaponData.BoltCycleMontage.Get())
+    {
+        const float MontageLen = Montage->GetPlayLength();
+        const float PlayRate = (MontageLen > 0.f) ? FMath::Clamp(MontageLen / EffectiveBoltTime, 0.5f, 4.0f) : 1.0f;
+        ActiveBoltMontage = Montage;
+        OwnerCharacter->PlayAnimMontage(Montage, PlayRate);
+    }
+#if !UE_BUILD_SHIPPING
+    else if (!CurrentWeaponData.BoltCycleMontage.IsNull())
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[BaseWeapon] BoltCycleMontage '%s' is NOT preloaded!"),
+            *CurrentWeaponData.BoltCycleMontage.ToString());
+    }
+#endif
+
+    World->GetTimerManager().SetTimer(
+        BoltEndTimerHandle,
+        this,
+        &ABaseWeapon::FinishBoltCycle,
+        EffectiveBoltTime,
+        false
+    );
+}
+
+void ABaseWeapon::FinishBoltCycle()
+{
+    bIsBoltCycling = false;
+    ActiveBoltMontage.Reset();
+
+    if (!IsValid(OwnerCharacter) || !OwnerCharacter->IsLocallyControlled() || !IsEquipped())
+    {
+        return;
+    }
+
+    if (bIsReloading
+        || OwnerCharacter->bIsDead
+        || OwnerCharacter->IsDowned()
+        || OwnerCharacter->IsSwappingWeapon()
+        || OwnerCharacter->IsDrinkingPerk()
+        || OwnerCharacter->IsBrawlerModeActive())
+    {
+        return;
+    }
+
+    const bool bIsSprinting = (IsValid(HamaComponent) && HamaComponent->IsSprinting());
+    if (CurrentWeaponData.bUnscopeDuringBolt
+        && OwnerCharacter->bIsAimButtonHold
+        && !bIsSprinting
+        && IsValid(HamaComponent))
+    {
+        HamaComponent->SetAiming(true);
+    }
+}
+
+void ABaseWeapon::CancelBoltCycle(bool bStopMontage)
+{
+    bIsBoltCycling = false;
+
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().ClearTimer(BoltCycleTimerHandle);
+        World->GetTimerManager().ClearTimer(BoltEndTimerHandle);
+    }
+
+    if (bStopMontage && ActiveBoltMontage.IsValid() && IsValid(OwnerCharacter))
+    {
+        if (USkeletalMeshComponent* CharMesh = OwnerCharacter->GetMesh())
+        {
+            if (UAnimInstance* AnimInstance = CharMesh->GetAnimInstance())
+            {
+                if (AnimInstance->Montage_IsPlaying(ActiveBoltMontage.Get()))
+                {
+                    AnimInstance->Montage_Stop(0.1f, ActiveBoltMontage.Get());
+                }
+            }
+        }
+    }
+
+    ActiveBoltMontage.Reset();
 }
 
 // -----------------------------------------------------
@@ -1578,7 +1754,7 @@ void ABaseWeapon::Reload()
         return;
     }
 
-    if (bIsReloading || !OwnerCharacter->SetCanInteract())
+    if (bIsReloading || !OwnerCharacter->CanReloadWeapon())
     {
         return;
     }
@@ -1588,7 +1764,7 @@ void ABaseWeapon::Reload()
 
     if (ReserveAmmo <= 0)
     {
-        if (bBothClipsEmpty)
+        if (bBothClipsEmpty && !OwnerCharacter->IsDowned())
         {
             OwnerCharacter->AutoSwapToAvailableWeapon();
         }
@@ -1610,6 +1786,7 @@ void ABaseWeapon::Reload()
     World->GetTimerManager().ClearTimer(ReloadTimerHandle);
     bIsReloading = true;
     ForceStopFire();
+    CancelBoltCycle(false);
 
     const float FinalReloadTime = FMath::Max(0.05f, GetCalculatedReloadTime());
     if (UAnimMontage* ReloadMontage = GetReloadMontage())
@@ -1632,7 +1809,7 @@ void ABaseWeapon::ServerReload_Implementation()
     }
 
     const bool bBothClipsFull = (CurrentAmmo >= MaxAmmoInClip && (!IsAkimbo() || LeftCurrentAmmo >= MaxAmmoInClip));
-    if (!OwnerCharacter->SetCanInteract() || !IsEquipped() || ReserveAmmo <= 0 || bBothClipsFull)
+    if (!OwnerCharacter->CanReloadWeapon() || !IsEquipped() || ReserveAmmo <= 0 || bBothClipsFull)
     {
         if (!OwnerCharacter->IsLocallyControlled())
         {
@@ -1643,8 +1820,15 @@ void ABaseWeapon::ServerReload_Implementation()
     }
 
     bIsReloading = true;
-    MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, bIsReloading, this);
     ForceStopFire();
+    CancelBoltCycle(false);
+
+    MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, bIsReloading, this);
+    if (NetDormancy != DORM_Awake)
+    {
+        FlushNetDormancy();
+    }
+    ForceNetUpdate();
 
     const float FinalReloadTime = FMath::Max(0.05f, GetCalculatedReloadTime());
     if (OwnerCharacter->IsLocallyControlled())
@@ -1704,18 +1888,7 @@ void ABaseWeapon::Local_ReloadComplete()
     bIsReloading = false;
     OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
 
-    if (IsAutomatic())
-    {
-        if (OwnerCharacter->bIsFireButtonHold)
-        {
-            StartFire();
-        }
-        if (IsValid(this) && IsValid(OwnerCharacter) && IsEquipped() && !OwnerCharacter->bIsDead
-            && IsAkimbo() && OwnerCharacter->bIsAimButtonHold)
-        {
-            StartLeftFire();
-        }
-    }
+    OwnerCharacter->ResumeHeldFire();
 }
 
 void ABaseWeapon::Server_ReloadComplete()
@@ -1776,18 +1949,7 @@ void ABaseWeapon::Server_ReloadComplete()
     if (OwnerCharacter->IsLocallyControlled())
     {
         OnAmmoChanged.ExecuteIfBound(CurrentAmmo, LeftCurrentAmmo, ReserveAmmo);
-        if (IsAutomatic())
-        {
-            if (OwnerCharacter->bIsFireButtonHold)
-            {
-                StartFire();
-            }
-            if (IsValid(this) && IsValid(OwnerCharacter) && IsEquipped() && !OwnerCharacter->bIsDead
-                && IsAkimbo() && OwnerCharacter->bIsAimButtonHold)
-            {
-                StartLeftFire();
-            }
-        }
+        OwnerCharacter->ResumeHeldFire();
     }
     else
     {
@@ -1808,7 +1970,7 @@ void ABaseWeapon::StopReloadLocal()
 
     bIsReloading = false;
 
-    if (GetNetMode() != NM_DedicatedServer && OwnerCharacter)
+    if (GetNetMode() != NM_DedicatedServer && IsValid(OwnerCharacter))
     {
         if (USkeletalMeshComponent* MeshComp = OwnerCharacter->GetMesh())
         {
@@ -1816,7 +1978,10 @@ void ABaseWeapon::StopReloadLocal()
             {
                 if (UAnimMontage* ReloadMontage = GetReloadMontage())
                 {
-                    AnimInst->Montage_Stop(0.2f, ReloadMontage);
+                    if (AnimInst->Montage_IsPlaying(ReloadMontage))
+                    {
+                        AnimInst->Montage_Stop(0.2f, ReloadMontage);
+                    }
                 }
             }
         }
@@ -1833,14 +1998,19 @@ void ABaseWeapon::CancelReload()
     }
 
     StopReloadLocal();
+    CancelBoltCycle(false);
 
     if (HasAuthority())
     {
-        FlushNetDormancy();
         MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, bIsReloading, this);
+        if (NetDormancy != DORM_Awake)
+        {
+            FlushNetDormancy();
+        }
+        ForceNetUpdate();
     }
 
-    if (!OwnerCharacter) return;
+    if (!IsValid(OwnerCharacter)) return;
 
     if (OwnerCharacter->IsLocallyControlled() && !HasAuthority())
     {
@@ -1872,10 +2042,16 @@ void ABaseWeapon::Server_CancelReload_Implementation()
     }
 
     StopReloadLocal();
-    FlushNetDormancy();
+    CancelBoltCycle(false);
+
     MARK_PROPERTY_DIRTY_FROM_NAME(ABaseWeapon, bIsReloading, this);
-  
-    if (OwnerCharacter && !OwnerCharacter->IsLocallyControlled() && GetNetMode() != NM_DedicatedServer)
+    if (NetDormancy != DORM_Awake)
+    {
+        FlushNetDormancy();
+    }
+    ForceNetUpdate();
+
+    if (IsValid(OwnerCharacter) && !OwnerCharacter->IsLocallyControlled() && GetNetMode() != NM_DedicatedServer)
     {
         OnRep_Reload();
     }

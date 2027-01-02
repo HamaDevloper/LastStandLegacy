@@ -624,7 +624,7 @@ public:
 
 
         UPROPERTY(ReplicatedUsing = OnRep_ReviveData)
-        float ReviveEndTime = 0.0f;
+        double ReviveEndTime = 0.0;
 
         UPROPERTY(Replicated)
         float ReviveTotalDuration = 0.0f;
@@ -827,4 +827,11 @@ protected:
 public:
     UFUNCTION(Client, Unreliable)
     void Client_PlayLooseChangeSound(USoundBase* Sound);
+
+    void ResumeHeldFire();
+
+    bool CanReloadWeapon() const;
+    bool CanPerformReviveState() const;
+
+    TWeakObjectPtr<ABaseWeapon> AwaitingConfirmWeapon;
 };
